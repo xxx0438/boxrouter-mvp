@@ -1,0 +1,67 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: boxrouter
+      POSTGRES_USER: boxrouter
+      POSTGRES_PASSWORD: ${BOXROUTER_PG_PASSWORD:-change_me_in_production}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U boxrouter -d boxrouter"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  boxrouter-api:
+    build: .
+    environment:
+      BOXROUTER_ROLE: api
+      BOXROUTER_HOST: 0.0.0.0
+      BOXROUTER_PORT: 8080
+      BOXROUTER_DB_PATH: /data/boxrouter_control_plane.db
+      BOXROUTER_DATABASE_URL: postgresql://boxrouter:${BOXROUTER_PG_PASSWORD:-change_me_in_production}@postgres:5432/boxrouter
+      BOXROUTER_API_KEYS: ${BOXROUTER_API_KEYS:-}
+      BOXROUTER_VAULT_MASTER_KEY: ${BOXROUTER_VAULT_MASTER_KEY:-}
+      E2B_API_KEY: ${E2B_API_KEY:-}
+      DAYTONA_API_KEY: ${DAYTONA_API_KEY:-}
+      MODAL_TOKEN_ID: ${MODAL_TOKEN_ID:-}
+      MODAL_TOKEN_SECRET: ${MODAL_TOKEN_SECRET:-}
+    ports:
+      - "8080:8080"
+    volumes:
+      - boxrouter_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  boxrouter-worker:
+    build: .
+    environment:
+      BOXROUTER_ROLE: worker
+      BOXROUTER_WORKERS: 4
+      BOXROUTER_DB_PATH: /data/boxrouter_control_plane.db
+      BOXROUTER_DATABASE_URL: postgresql://boxrouter:${BOXROUTER_PG_PASSWORD:-change_me_in_production}@postgres:5432/boxrouter
+      BOXROUTER_VAULT_MASTER_KEY: ${BOXROUTER_VAULT_MASTER_KEY:-}
+      E2B_API_KEY: ${E2B_API_KEY:-}
+      DAYTONA_API_KEY: ${DAYTONA_API_KEY:-}
+      MODAL_TOKEN_ID: ${MODAL_TOKEN_ID:-}
+      MODAL_TOKEN_SECRET: ${MODAL_TOKEN_SECRET:-}
+    volumes:
+      - boxrouter_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  boxrouter_data:

@@ -1,0 +1,522 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+from boxrouter.models import (
+    ISOLATION_RANK,
+    BatchPlan,
+    BatchRequest,
+    BatchSplitShard,
+    BatchTaskGroup,
+    InvocationMode,
+    IsolationLevel,
+    ProviderSpec,
+    ProviderTier,
+    TaskType,
+)
+from boxrouter.registry import ProviderRegistry
+
+
+@dataclass(frozen=True)
+class TaskRightSizeProfile:
+    vcpu: int
+    ram_gb: float
+    gpu: Optional[str]
+    min_isolation: IsolationLevel
+    allow_reuse: bool
+    untrusted_code: bool
+    preferred_modes: Tuple[InvocationMode, ...]
+
+
+TASK_PROFILES: Dict[TaskType, TaskRightSizeProfile] = {
+    TaskType.LIGHTWEIGHT_SCRIPT: TaskRightSizeProfile(
+        vcpu=1,
+        ram_gb=1.0,
+        gpu=None,
+        min_isolation=IsolationLevel.PROCESS,
+        allow_reuse=True,
+        untrusted_code=False,
+        preferred_modes=(
+            InvocationMode.WARM_POOL_REUSE,
+            InvocationMode.BATCH_JOB,
+            InvocationMode.EPHEMERAL_PER_CALL,
+        ),
+    ),
+    TaskType.INTERACTIVE_AGENT: TaskRightSizeProfile(
+        vcpu=2,
+        ram_gb=4.0,
+        gpu=None,
+        min_isolation=IsolationLevel.CONTAINER,
+        allow_reuse=False,
+        untrusted_code=False,
+        preferred_modes=(
+            InvocationMode.PAUSE_RESUME_SESSION,
+            InvocationMode.EPHEMERAL_PER_CALL,
+        ),
+    ),
+    TaskType.CI_BUILD_TEST: TaskRightSizeProfile(
+        vcpu=4,
+        ram_gb=8.0,
+        gpu=None,
+        min_isolation=IsolationLevel.CONTAINER,
+        allow_reuse=True,
+        untrusted_code=False,
+        preferred_modes=(
+            InvocationMode.BATCH_JOB,
+            InvocationMode.WARM_POOL_REUSE,
+            InvocationMode.EPHEMERAL_PER_CALL,
+        ),
+    ),
+    TaskType.HEAVY_GPU_INFERENCE: TaskRightSizeProfile(
+        vcpu=4,
+        ram_gb=16.0,
+        gpu="A100",
+        min_isolation=IsolationLevel.GVISOR,
+        allow_reuse=True,
+        untrusted_code=False,
+        preferred_modes=(
+            InvocationMode.WARM_POOL_REUSE,
+            InvocationMode.BATCH_JOB,
+            InvocationMode.EPHEMERAL_PER_CALL,
+        ),
+    ),
+    TaskType.UNTRUSTED_CODE_EVAL: TaskRightSizeProfile(
+        vcpu=1,
+        ram_gb=2.0,
+        gpu=None,
+        min_isolation=IsolationLevel.MICROVM,
+        allow_reuse=False,
+        untrusted_code=True,
+        preferred_modes=(
+            InvocationMode.BATCH_JOB,
+            InvocationMode.EPHEMERAL_PER_CALL,
+        ),
+    ),
+}
+
+
+class BatchCostOptimizer:
+    """
+    Truthful Batch Planner & Cost Optimizer (v0.4).
+
+    Gate C Parity Guarantees:
+    - Never selects `BATCH_JOB` unless `spec.capabilities.supports_batch_jobs` is True.
+    - Never selects `PAUSE_RESUME_SESSION` unless `spec.capabilities.supports_pause_resume` is True.
+    - Never selects `WARM_POOL_REUSE` unless `spec.capabilities.supports_warm_reuse` is True and reuse allowed.
+    - Uses `spec.effective_isolation()` and enforces untrusted-code policy (blocks local_process/simulation).
+    - Supports durable queued batches (e.g., 20,000 logical tasks) by planning bounded active
+      concurrency (`sandboxes_needed <= provider.max_concurrent`) while allocating all logical calls.
+    """
+
+    def __init__(self, registry: ProviderRegistry) -> None:
+        self.registry = registry
+
+    def plan_batch(self, request: BatchRequest, allow_queued_overflow: bool = True) -> BatchPlan:
+        rem_slots: Dict[str, int] = {}
+        rem_free_slots: Dict[str, int] = {}
+        rem_free_credit: Dict[str, float] = {}
+
+        for spec in self.registry.list_specs(enabled_only=True):
+            if not self.registry.is_available(spec.id):
+                continue
+            st = self.registry.get_state(spec.id)
+            avail = max(0, spec.limits.max_concurrent - st.active_sandboxes)
+            rem_slots[spec.id] = avail
+            if spec.free_tier.kind == "unlimited_local":
+                rem_free_slots[spec.id] = avail
+                rem_free_credit[spec.id] = float("inf")
+            elif spec.free_tier.kind in ("monthly_credit", "one_time_credit"):
+                rem_free_slots[spec.id] = max(0, min(avail, spec.free_tier.max_free_concurrent - st.active_sandboxes))
+                rem_free_credit[spec.id] = self.registry.available_free_credit_usd(spec.id)
+            else:
+                rem_free_slots[spec.id] = 0
+                rem_free_credit[spec.id] = 0.0
+
+        shards: List[BatchSplitShard] = []
+        notes: List[str] = []
+        unallocated_total = 0
+        naive_total_cost = 0.0
+        naive_provider_id: Optional[str] = None
+        shard_counter = 0
+
+        for group in request.groups:
+            vcpu, ram_gb, gpu, min_iso, allow_reuse, untrusted, candidate_modes = self._resolve_group_profile(group)
+            eligible = self._filter_eligible_providers(group, vcpu, ram_gb, gpu, min_iso, untrusted)
+
+            naive_pid, naive_cost = self._estimate_naive_baseline(group, eligible, gpu)
+            naive_total_cost += naive_cost
+            if naive_pid and naive_provider_id is None:
+                naive_provider_id = naive_pid
+
+            remaining_calls = group.count
+
+            # --- LANE 1: Self-hosted baseline ($0 marginal cost) ---
+            if request.prefer_self_hosted and remaining_calls > 0:
+                self_hosted = [s for s in eligible if s.tier == ProviderTier.SELF_HOSTED]
+                self_hosted.sort(key=lambda s: s.priority, reverse=True)
+                for spec in self_hosted:
+                    if remaining_calls <= 0:
+                        break
+                    avail_boxes = rem_slots.get(spec.id, 0)
+                    if avail_boxes <= 0:
+                        continue
+                    mode, max_calls_in_slots = self._best_mode_for_capacity(
+                        spec, vcpu, ram_gb, gpu, group, candidate_modes, allow_reuse, avail_boxes
+                    )
+                    take = min(remaining_calls, max_calls_in_slots)
+                    if take <= 0:
+                        continue
+                    raw_cost, boxes_used = spec.pricing.estimate_mode_cost_usd(
+                        vcpu=vcpu,
+                        ram_gb=ram_gb,
+                        active_sec_per_call=group.avg_active_sec,
+                        call_count=take,
+                        mode=mode,
+                        idle_sec_per_call=group.avg_idle_sec,
+                        gpu=gpu,
+                        calls_per_reused_sandbox=group.calls_per_reused_sandbox,
+                    )
+                    rem_slots[spec.id] = max(0, rem_slots[spec.id] - boxes_used)
+                    shard_counter += 1
+                    shards.append(
+                        BatchSplitShard(
+                            shard_id=f"shard_{shard_counter}",
+                            group_id=group.group_id,
+                            task_type=group.task_type,
+                            provider_id=spec.id,
+                            invocation_mode=mode,
+                            call_count=take,
+                            sandboxes_needed=min(boxes_used, spec.limits.max_concurrent),
+                            assigned_vcpu=vcpu,
+                            assigned_ram_gb=ram_gb,
+                            assigned_gpu=gpu,
+                            uses_free_tier=True,
+                            raw_cost_usd=raw_cost,
+                            effective_cost_usd=0.0,
+                            rationale=f"self_hosted_baseline({mode.value}, right_sized={vcpu}vCPU/{ram_gb}GB)",
+                        )
+                    )
+                    remaining_calls -= take
+
+            # --- LANE 2: Multi-provider cloud free tiers / promotional credits ---
+            if request.use_free_tier_first and remaining_calls > 0:
+                cloud_free = [
+                    s for s in eligible
+                    if s.tier != ProviderTier.SELF_HOSTED
+                    and rem_free_slots.get(s.id, 0) > 0
+                    and rem_free_credit.get(s.id, 0.0) > 0.0
+                ]
+
+                def _free_tier_rank(s: ProviderSpec) -> float:
+                    sample_n = max(1, min(remaining_calls, 10))
+                    _, raw_c, _ = self._best_mode_cost(s, vcpu, ram_gb, gpu, group, candidate_modes, allow_reuse, sample_n)
+                    credit_pref = 0.85 if s.free_tier.kind == "monthly_credit" else 1.0
+                    return (raw_c / sample_n) * credit_pref
+
+                cloud_free.sort(key=_free_tier_rank)
+                for spec in cloud_free:
+                    if remaining_calls <= 0:
+                        break
+                    avail_free_boxes = min(rem_slots.get(spec.id, 0), rem_free_slots.get(spec.id, 0))
+                    if avail_free_boxes <= 0:
+                        continue
+                    mode, max_calls_in_slots = self._best_mode_for_capacity(
+                        spec, vcpu, ram_gb, gpu, group, candidate_modes, allow_reuse, avail_free_boxes
+                    )
+                    take = min(remaining_calls, max_calls_in_slots)
+                    while take > 0:
+                        raw_cost, boxes_used = spec.pricing.estimate_mode_cost_usd(
+                            vcpu=vcpu,
+                            ram_gb=ram_gb,
+                            active_sec_per_call=group.avg_active_sec,
+                            call_count=take,
+                            mode=mode,
+                            idle_sec_per_call=group.avg_idle_sec,
+                            gpu=gpu,
+                            calls_per_reused_sandbox=group.calls_per_reused_sandbox,
+                        )
+                        if raw_cost <= rem_free_credit[spec.id]:
+                            break
+                        take = max(0, take // 2)
+                    if take <= 0:
+                        continue
+                    rem_slots[spec.id] = max(0, rem_slots[spec.id] - boxes_used)
+                    rem_free_slots[spec.id] = max(0, rem_free_slots[spec.id] - boxes_used)
+                    rem_free_credit[spec.id] = max(0.0, round(rem_free_credit[spec.id] - raw_cost, 6))
+                    shard_counter += 1
+                    shards.append(
+                        BatchSplitShard(
+                            shard_id=f"shard_{shard_counter}",
+                            group_id=group.group_id,
+                            task_type=group.task_type,
+                            provider_id=spec.id,
+                            invocation_mode=mode,
+                            call_count=take,
+                            sandboxes_needed=min(boxes_used, spec.limits.max_concurrent),
+                            assigned_vcpu=vcpu,
+                            assigned_ram_gb=ram_gb,
+                            assigned_gpu=gpu,
+                            uses_free_tier=True,
+                            raw_cost_usd=raw_cost,
+                            effective_cost_usd=0.0,
+                            rationale=f"free_tier_split({spec.free_tier.kind}, {mode.value})",
+                        )
+                    )
+                    remaining_calls -= take
+
+            # --- LANE 3: Paid overflow (or durable queued overflow for large batches like 20,000 tasks) ---
+            if remaining_calls > 0 and eligible:
+                scored_paid: List[Tuple[float, ProviderSpec, InvocationMode, int]] = []
+                for spec in eligible:
+                    avail_boxes = rem_slots.get(spec.id, 0)
+                    if avail_boxes <= 0 and not allow_queued_overflow:
+                        continue
+                    cap_boxes = max(1, avail_boxes if avail_boxes > 0 else spec.limits.max_concurrent)
+                    mode, max_calls = self._best_mode_for_capacity(
+                        spec, vcpu, ram_gb, gpu, group, candidate_modes, allow_reuse, cap_boxes
+                    )
+                    eval_n = remaining_calls if allow_queued_overflow else min(remaining_calls, max_calls)
+                    if eval_n <= 0:
+                        continue
+                    cost, _ = spec.pricing.estimate_mode_cost_usd(
+                        vcpu=vcpu,
+                        ram_gb=ram_gb,
+                        active_sec_per_call=group.avg_active_sec,
+                        call_count=eval_n,
+                        mode=mode,
+                        idle_sec_per_call=group.avg_idle_sec,
+                        gpu=gpu,
+                        calls_per_reused_sandbox=group.calls_per_reused_sandbox,
+                    )
+                    scored_paid.append((cost / eval_n, spec, mode, max_calls))
+
+                scored_paid.sort(key=lambda item: item[0])
+                for idx, (_, spec, mode, max_calls) in enumerate(scored_paid):
+                    if remaining_calls <= 0:
+                        break
+                    # For durable queued batches, assign remaining calls to cheapest eligible provider
+                    # while keeping active concurrency bounded by spec.limits.max_concurrent
+                    take = remaining_calls if (allow_queued_overflow and idx == 0) else min(remaining_calls, max_calls)
+                    if take <= 0:
+                        continue
+                    raw_cost, boxes_used = spec.pricing.estimate_mode_cost_usd(
+                        vcpu=vcpu,
+                        ram_gb=ram_gb,
+                        active_sec_per_call=group.avg_active_sec,
+                        call_count=take,
+                        mode=mode,
+                        idle_sec_per_call=group.avg_idle_sec,
+                        gpu=gpu,
+                        calls_per_reused_sandbox=group.calls_per_reused_sandbox,
+                    )
+                    bounded_boxes = min(boxes_used, spec.limits.max_concurrent)
+                    rem_slots[spec.id] = max(0, rem_slots.get(spec.id, 0) - bounded_boxes)
+                    vol_mult = spec.pricing.volume_multiplier(take)
+                    shard_counter += 1
+                    shards.append(
+                        BatchSplitShard(
+                            shard_id=f"shard_{shard_counter}",
+                            group_id=group.group_id,
+                            task_type=group.task_type,
+                            provider_id=spec.id,
+                            invocation_mode=mode,
+                            call_count=take,
+                            sandboxes_needed=bounded_boxes,
+                            assigned_vcpu=vcpu,
+                            assigned_ram_gb=ram_gb,
+                            assigned_gpu=gpu,
+                            uses_free_tier=(spec.tier == ProviderTier.SELF_HOSTED),
+                            raw_cost_usd=raw_cost,
+                            effective_cost_usd=0.0 if spec.tier == ProviderTier.SELF_HOSTED else raw_cost,
+                            rationale=f"queued_overflow({mode.value}, vol_mult={vol_mult}x, bounded_cap={bounded_boxes})",
+                        )
+                    )
+                    remaining_calls -= take
+
+            if remaining_calls > 0:
+                unallocated_total += remaining_calls
+                notes.append(
+                    f"Group '{group.group_id}' had {remaining_calls} calls with no eligible provider."
+                )
+
+        opt_raw = round(sum(s.raw_cost_usd for s in shards), 6)
+        opt_eff = round(sum(s.effective_cost_usd for s in shards), 6)
+        naive_total_cost = round(naive_total_cost, 6)
+        savings_usd = round(max(0.0, naive_total_cost - opt_eff), 6)
+        savings_pct = round((savings_usd / naive_total_cost) * 100.0, 2) if naive_total_cost > 0 else 0.0
+
+        return BatchPlan(
+            shards=shards,
+            unallocated_calls=unallocated_total,
+            total_calls=sum(g.count for g in request.groups),
+            total_sandboxes_needed=sum(s.sandboxes_needed for s in shards),
+            optimized_raw_cost_usd=opt_raw,
+            optimized_effective_cost_usd=opt_eff,
+            naive_single_provider_id=naive_provider_id,
+            naive_single_provider_cost_usd=naive_total_cost,
+            estimated_savings_usd=savings_usd,
+            estimated_savings_pct=savings_pct,
+            notes=notes,
+        )
+
+    def _resolve_group_profile(
+        self, group: BatchTaskGroup
+    ) -> Tuple[int, float, Optional[str], IsolationLevel, bool, bool, Tuple[InvocationMode, ...]]:
+        prof = TASK_PROFILES[group.task_type]
+        vcpu = group.vcpu if group.vcpu is not None else prof.vcpu
+        ram_gb = group.ram_gb if group.ram_gb is not None else prof.ram_gb
+        gpu = group.gpu if group.gpu is not None else prof.gpu
+        min_iso = group.min_isolation if group.min_isolation is not None else prof.min_isolation
+        allow_reuse = group.allow_sandbox_reuse if group.allow_sandbox_reuse is not None else prof.allow_reuse
+        return vcpu, ram_gb, gpu, min_iso, allow_reuse, prof.untrusted_code, prof.preferred_modes
+
+    def _filter_eligible_providers(
+        self,
+        group: BatchTaskGroup,
+        vcpu: int,
+        ram_gb: float,
+        gpu: Optional[str],
+        min_iso: IsolationLevel,
+        untrusted_code: bool,
+    ) -> List[ProviderSpec]:
+        eligible: List[ProviderSpec] = []
+        for spec in self.registry.list_specs(enabled_only=True):
+            if not self.registry.is_available(spec.id):
+                continue
+            if group.allow_providers is not None and spec.id not in group.allow_providers:
+                continue
+            if spec.id in group.deny_providers:
+                continue
+            if group.privacy_zone not in spec.privacy_zones:
+                continue
+            # Gate A: Truthful isolation & untrusted code check
+            if untrusted_code:
+                if not spec.capabilities.supports_untrusted_code or spec.simulation or spec.adapter == "local":
+                    continue
+            if ISOLATION_RANK[spec.effective_isolation()] < ISOLATION_RANK[min_iso]:
+                continue
+            if vcpu > spec.hardware.max_vcpu or ram_gb > spec.hardware.max_ram_gb:
+                continue
+            if gpu:
+                supported = [g.upper() for g in spec.hardware.gpu_types]
+                if not spec.capabilities.supports_gpu or (gpu.upper() not in supported and gpu.upper() != "ANY"):
+                    continue
+                if gpu.upper() == "ANY" and not supported:
+                    continue
+            eligible.append(spec)
+        return eligible
+
+    def _valid_modes(
+        self,
+        spec: ProviderSpec,
+        candidate_modes: Tuple[InvocationMode, ...],
+        allow_reuse: bool,
+        avg_idle_sec: int,
+    ) -> List[InvocationMode]:
+        """Gate C: Only return invocation modes genuinely supported by the provider's adapter."""
+        modes: List[InvocationMode] = []
+        for m in candidate_modes:
+            if m == InvocationMode.WARM_POOL_REUSE:
+                if not allow_reuse or not spec.capabilities.supports_warm_reuse:
+                    continue
+            elif m == InvocationMode.PAUSE_RESUME_SESSION:
+                if not spec.capabilities.supports_pause_resume or avg_idle_sec <= 0:
+                    continue
+            elif m == InvocationMode.BATCH_JOB:
+                if not spec.capabilities.supports_batch_jobs:
+                    continue
+            modes.append(m)
+        if not modes:
+            modes.append(InvocationMode.EPHEMERAL_PER_CALL)
+        return modes
+
+    def _best_mode_cost(
+        self,
+        spec: ProviderSpec,
+        vcpu: int,
+        ram_gb: float,
+        gpu: Optional[str],
+        group: BatchTaskGroup,
+        candidate_modes: Tuple[InvocationMode, ...],
+        allow_reuse: bool,
+        call_count: int,
+    ) -> Tuple[InvocationMode, float, int]:
+        modes = self._valid_modes(spec, candidate_modes, allow_reuse, group.avg_idle_sec)
+        best: Optional[Tuple[InvocationMode, float, int]] = None
+        for m in modes:
+            cost, boxes = spec.pricing.estimate_mode_cost_usd(
+                vcpu=vcpu,
+                ram_gb=ram_gb,
+                active_sec_per_call=group.avg_active_sec,
+                call_count=call_count,
+                mode=m,
+                idle_sec_per_call=group.avg_idle_sec,
+                gpu=gpu,
+                calls_per_reused_sandbox=group.calls_per_reused_sandbox,
+            )
+            if best is None or cost < best[1] or (cost == best[1] and boxes < best[2]):
+                best = (m, cost, boxes)
+        assert best is not None
+        return best
+
+    def _best_mode_for_capacity(
+        self,
+        spec: ProviderSpec,
+        vcpu: int,
+        ram_gb: float,
+        gpu: Optional[str],
+        group: BatchTaskGroup,
+        candidate_modes: Tuple[InvocationMode, ...],
+        allow_reuse: bool,
+        avail_boxes: int,
+    ) -> Tuple[InvocationMode, int]:
+        modes = self._valid_modes(spec, candidate_modes, allow_reuse, group.avg_idle_sec)
+        best_mode = InvocationMode.EPHEMERAL_PER_CALL
+        best_unit = float("inf")
+        best_max_calls = avail_boxes
+
+        for m in modes:
+            max_calls = (
+                avail_boxes * group.calls_per_reused_sandbox
+                if m == InvocationMode.WARM_POOL_REUSE
+                else avail_boxes
+            )
+            sample_n = max(1, min(group.count, max_calls))
+            cost, _ = spec.pricing.estimate_mode_cost_usd(
+                vcpu=vcpu,
+                ram_gb=ram_gb,
+                active_sec_per_call=group.avg_active_sec,
+                call_count=sample_n,
+                mode=m,
+                idle_sec_per_call=group.avg_idle_sec,
+                gpu=gpu,
+                calls_per_reused_sandbox=group.calls_per_reused_sandbox,
+            )
+            unit = cost / sample_n
+            if unit < best_unit or (unit == best_unit and max_calls > best_max_calls):
+                best_unit = unit
+                best_mode = m
+                best_max_calls = max_calls
+
+        return best_mode, best_max_calls
+
+    def _estimate_naive_baseline(
+        self, group: BatchTaskGroup, eligible: List[ProviderSpec], gpu: Optional[str]
+    ) -> Tuple[Optional[str], float]:
+        cloud_specs = [s for s in eligible if s.tier != ProviderTier.SELF_HOSTED]
+        if not cloud_specs:
+            return None, 0.0
+        ref = sorted(cloud_specs, key=lambda s: s.priority, reverse=True)[0]
+        naive_vcpu = max(2, group.vcpu or (4 if gpu else 2))
+        naive_ram = max(4.0, group.ram_gb or (16.0 if gpu else 4.0))
+        cost, _ = ref.pricing.estimate_mode_cost_usd(
+            vcpu=naive_vcpu,
+            ram_gb=naive_ram,
+            active_sec_per_call=group.avg_active_sec,
+            call_count=group.count,
+            mode=InvocationMode.EPHEMERAL_PER_CALL,
+            idle_sec_per_call=group.avg_idle_sec,
+            gpu=gpu,
+        )
+        return ref.id, cost

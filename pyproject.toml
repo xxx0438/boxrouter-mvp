@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "boxrouter"
+version = "1.0.0"
+description = "Provider-neutral Agent Sandbox Control Plane (v0.8: Security & Runtime Governance — Secret Vault, Egress/SSRF Policy, unified Policy Engine & immutable audit trail)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = [
+    "pydantic>=1.10",
+    "pyyaml>=6.0",
+    "httpx>=0.25",
+    "fastapi>=0.100",
+    "uvicorn>=0.23",
+    "click>=8.1",
+]
+
+[project.optional-dependencies]
+e2b = ["e2b>=1.0.0"]
+daytona = ["daytona-sdk>=0.10.0"]
+modal = ["modal>=0.64.0"]
+postgres = ["psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
+all = ["e2b>=1.0.0", "daytona-sdk>=0.10.0", "modal>=0.64.0", "psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
+
+[project.scripts]
+boxrouter = "boxrouter.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["boxrouter*"]

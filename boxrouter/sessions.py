@@ -1,0 +1,674 @@
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+from boxrouter.models import (
+    AgentSessionRecord,
+    ArtifactRecord,
+    PauseStrategy,
+    SandboxRequest,
+    SessionExecutionRecord,
+    SessionState,
+    SnapshotRecord,
+    WorkspaceRecord,
+    WorkspaceState,
+)
+from boxrouter.security import redact_text
+
+if TYPE_CHECKING:
+    from boxrouter.client import BoxRouter
+
+
+class SessionManager:
+    """
+    Stateful Agent Session & Workspace Runtime Manager (v0.6).
+
+    Manages the full hierarchy:
+        Tenant -> Project -> Workspace -> Agent Session -> (Sandbox, Executions, Snapshots, Artifacts)
+
+    Supports:
+    - Multi-turn execution inside the SAME persistent sandbox across API calls.
+    - Truthful Pause / Resume:
+        * `native_pause` when provider declares `supports_pause_resume=True`
+        * `snapshot_rebuild` when provider lacks native pause but supports restorable snapshots
+        * Never fakes native pause/resume or fake snapshot IDs.
+    - Strict tenant & workspace ownership enforcement on every operation.
+    """
+
+    def __init__(self, router: "BoxRouter") -> None:
+        self._router = router
+        self._init_tables()
+
+    def _init_tables(self) -> None:
+        conn = self._router.store._conn
+        with self._router.store._lock:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS workspaces (
+                    workspace_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL DEFAULT 'default',
+                    name TEXT NOT NULL,
+                    template_version TEXT NOT NULL DEFAULT 'v1',
+                    git_repo TEXT,
+                    git_branch TEXT,
+                    state TEXT NOT NULL DEFAULT 'active',
+                    last_snapshot_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ws_tenant ON workspaces(tenant_id, state);
+
+                CREATE TABLE IF NOT EXISTS agent_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    sandbox_id TEXT,
+                    state TEXT NOT NULL,
+                    pause_strategy TEXT,
+                    vcpu INTEGER NOT NULL,
+                    ram_gb REAL NOT NULL,
+                    gpu TEXT,
+                    image TEXT NOT NULL,
+                    template_version TEXT NOT NULL DEFAULT 'v1',
+                    max_idle_sec INTEGER NOT NULL DEFAULT 1800,
+                    max_duration_sec INTEGER NOT NULL DEFAULT 14400,
+                    last_snapshot_id TEXT,
+                    created_at TEXT NOT NULL,
+                    last_activity_at TEXT NOT NULL,
+                    closed_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_sess_tenant ON agent_sessions(tenant_id, workspace_id, state);
+
+                CREATE TABLE IF NOT EXISTS session_executions (
+                    execution_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    command TEXT NOT NULL,
+                    exit_code INTEGER NOT NULL,
+                    stdout TEXT DEFAULT '',
+                    stderr TEXT DEFAULT '',
+                    duration_ms REAL NOT NULL DEFAULT 0.0,
+                    cost_usd REAL NOT NULL DEFAULT 0.0,
+                    trace_id TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_sexec_sess ON session_executions(session_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS snapshots (
+                    snapshot_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    session_id TEXT,
+                    provider_id TEXT NOT NULL,
+                    provider_snapshot_id TEXT NOT NULL,
+                    support_level TEXT NOT NULL,
+                    region TEXT NOT NULL,
+                    image TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS artifacts (
+                    artifact_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    remote_path TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+    # --- Workspaces ---
+
+    def create_workspace(
+        self,
+        tenant_id: str,
+        name: str,
+        project_id: str = "default",
+        template_version: str = "v1",
+        git_repo: Optional[str] = None,
+        git_branch: Optional[str] = None,
+    ) -> WorkspaceRecord:
+        now = datetime.now(timezone.utc)
+        rec = WorkspaceRecord(
+            workspace_id=f"ws_{uuid.uuid4().hex[:12]}",
+            tenant_id=tenant_id,
+            project_id=project_id,
+            name=name,
+            template_version=template_version,
+            git_repo=git_repo,
+            git_branch=git_branch,
+            state=WorkspaceState.ACTIVE,
+            created_at=now,
+            updated_at=now,
+        )
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                """
+                INSERT INTO workspaces (
+                    workspace_id, tenant_id, project_id, name, template_version,
+                    git_repo, git_branch, state, last_snapshot_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (
+                    rec.workspace_id,
+                    rec.tenant_id,
+                    rec.project_id,
+                    rec.name,
+                    rec.template_version,
+                    rec.git_repo,
+                    rec.git_branch,
+                    rec.state.value,
+                    rec.created_at.isoformat(),
+                    rec.updated_at.isoformat(),
+                ),
+            )
+        return rec
+
+    def get_workspace(self, workspace_id: str, tenant_id: Optional[str] = None) -> Optional[WorkspaceRecord]:
+        with self._router.store._lock:
+            if tenant_id is not None:
+                row = self._router.store._conn.execute(
+                    "SELECT * FROM workspaces WHERE workspace_id = ? AND tenant_id = ?",
+                    (workspace_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._router.store._conn.execute(
+                    "SELECT * FROM workspaces WHERE workspace_id = ?", (workspace_id,)
+                ).fetchone()
+            if not row:
+                return None
+            return WorkspaceRecord(
+                workspace_id=row["workspace_id"],
+                tenant_id=row["tenant_id"],
+                project_id=row["project_id"],
+                name=row["name"],
+                template_version=row["template_version"],
+                git_repo=row["git_repo"],
+                git_branch=row["git_branch"],
+                state=WorkspaceState(row["state"]),
+                last_snapshot_id=row["last_snapshot_id"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+                updated_at=datetime.fromisoformat(row["updated_at"]),
+            )
+
+    def list_workspaces(self, tenant_id: str) -> List[WorkspaceRecord]:
+        with self._router.store._lock:
+            rows = self._router.store._conn.execute(
+                "SELECT * FROM workspaces WHERE tenant_id = ? ORDER BY created_at DESC", (tenant_id,)
+            ).fetchall()
+            return [
+                WorkspaceRecord(
+                    workspace_id=r["workspace_id"],
+                    tenant_id=r["tenant_id"],
+                    project_id=r["project_id"],
+                    name=r["name"],
+                    template_version=r["template_version"],
+                    git_repo=r["git_repo"],
+                    git_branch=r["git_branch"],
+                    state=WorkspaceState(r["state"]),
+                    last_snapshot_id=r["last_snapshot_id"],
+                    created_at=datetime.fromisoformat(r["created_at"]),
+                    updated_at=datetime.fromisoformat(r["updated_at"]),
+                )
+                for r in rows
+            ]
+
+    def archive_workspace(self, workspace_id: str, tenant_id: str) -> WorkspaceRecord:
+        ws = self.get_workspace(workspace_id, tenant_id=tenant_id)
+        if not ws:
+            raise PermissionError(f"Workspace '{workspace_id}' not found for tenant '{tenant_id}'")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                "UPDATE workspaces SET state = ?, updated_at = ? WHERE workspace_id = ? AND tenant_id = ?",
+                (WorkspaceState.ARCHIVED.value, now_iso, workspace_id, tenant_id),
+            )
+        ws.state = WorkspaceState.ARCHIVED
+        return ws
+
+    # --- Persistent Agent Sessions ---
+
+    def create_session(
+        self,
+        tenant_id: str,
+        workspace_id: str,
+        request: Optional[SandboxRequest] = None,
+        max_idle_sec: int = 1800,
+        max_duration_sec: int = 14400,
+    ) -> AgentSessionRecord:
+        ws = self.get_workspace(workspace_id, tenant_id=tenant_id)
+        if not ws:
+            raise PermissionError(f"Workspace '{workspace_id}' not found for tenant '{tenant_id}'")
+        req = (request or SandboxRequest()).model_copy(deep=True)
+        req.workspace_id = workspace_id
+        req.template_version = ws.template_version
+
+        box = self._router.spawn(req, tenant_id=tenant_id)
+        now = datetime.now(timezone.utc)
+        sess = AgentSessionRecord(
+            session_id=f"sess_{uuid.uuid4().hex[:12]}",
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            provider_id=box.provider_id,
+            sandbox_id=box.sandbox_id,
+            state=SessionState.ACTIVE,
+            vcpu=req.vcpu,
+            ram_gb=req.ram_gb,
+            gpu=req.gpu,
+            image=req.image,
+            template_version=req.template_version,
+            max_idle_sec=max_idle_sec,
+            max_duration_sec=max_duration_sec,
+            last_snapshot_id=ws.last_snapshot_id,
+            created_at=now,
+            last_activity_at=now,
+        )
+        # If workspace has a prior snapshot on a compatible provider, restore it automatically
+        if ws.last_snapshot_id:
+            snap = self.get_snapshot(ws.last_snapshot_id, tenant_id=tenant_id)
+            if snap and snap.provider_id == box.provider_id:
+                adapter = self._router._adapters[box.provider_id]
+                adapter.restore_snapshot(box.record.provider_sandbox_id, snap.provider_snapshot_id)
+
+        self._save_session(sess)
+        self._router.store.log_event(
+            action="session_created",
+            tenant_id=tenant_id,
+            sandbox_id=box.sandbox_id,
+            provider_id=box.provider_id,
+            details={"session_id": sess.session_id, "workspace_id": workspace_id},
+        )
+        return sess
+
+    def _save_session(self, s: AgentSessionRecord) -> None:
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                """
+                INSERT OR REPLACE INTO agent_sessions (
+                    session_id, tenant_id, workspace_id, provider_id, sandbox_id,
+                    state, pause_strategy, vcpu, ram_gb, gpu, image, template_version,
+                    max_idle_sec, max_duration_sec, last_snapshot_id,
+                    created_at, last_activity_at, closed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    s.session_id,
+                    s.tenant_id,
+                    s.workspace_id,
+                    s.provider_id,
+                    s.sandbox_id,
+                    s.state.value,
+                    s.pause_strategy.value if s.pause_strategy else None,
+                    s.vcpu,
+                    s.ram_gb,
+                    s.gpu,
+                    s.image,
+                    s.template_version,
+                    s.max_idle_sec,
+                    s.max_duration_sec,
+                    s.last_snapshot_id,
+                    s.created_at.isoformat(),
+                    s.last_activity_at.isoformat(),
+                    s.closed_at.isoformat() if s.closed_at else None,
+                ),
+            )
+
+    def get_session(self, session_id: str, tenant_id: Optional[str] = None) -> Optional[AgentSessionRecord]:
+        with self._router.store._lock:
+            if tenant_id is not None:
+                row = self._router.store._conn.execute(
+                    "SELECT * FROM agent_sessions WHERE session_id = ? AND tenant_id = ?",
+                    (session_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._router.store._conn.execute(
+                    "SELECT * FROM agent_sessions WHERE session_id = ?", (session_id,)
+                ).fetchone()
+            if not row:
+                return None
+            return AgentSessionRecord(
+                session_id=row["session_id"],
+                tenant_id=row["tenant_id"],
+                workspace_id=row["workspace_id"],
+                provider_id=row["provider_id"],
+                sandbox_id=row["sandbox_id"],
+                state=SessionState(row["state"]),
+                pause_strategy=PauseStrategy(row["pause_strategy"]) if row["pause_strategy"] else None,
+                vcpu=int(row["vcpu"]),
+                ram_gb=float(row["ram_gb"]),
+                gpu=row["gpu"],
+                image=row["image"],
+                template_version=row["template_version"],
+                max_idle_sec=int(row["max_idle_sec"]),
+                max_duration_sec=int(row["max_duration_sec"]),
+                last_snapshot_id=row["last_snapshot_id"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+                last_activity_at=datetime.fromisoformat(row["last_activity_at"]),
+                closed_at=datetime.fromisoformat(row["closed_at"]) if row["closed_at"] else None,
+            )
+
+    def _require_tenant_session(self, session_id: str, tenant_id: str) -> AgentSessionRecord:
+        sess = self.get_session(session_id, tenant_id=tenant_id)
+        if not sess:
+            if self.get_session(session_id) is not None:
+                raise PermissionError("Forbidden: session belongs to another tenant")
+            raise KeyError(f"Session '{session_id}' not found")
+        return sess
+
+    def exec_in_session(
+        self,
+        session_id: str,
+        tenant_id: str,
+        command: str,
+        timeout_sec: int = 120,
+        env_vars: Optional[Dict[str, str]] = None,
+        trace_id: Optional[str] = None,
+    ) -> SessionExecutionRecord:
+        sess = self._require_tenant_session(session_id, tenant_id)
+        if sess.state != SessionState.ACTIVE or not sess.sandbox_id:
+            raise RuntimeError(f"Session '{session_id}' is in state '{sess.state.value}', not active")
+
+        res = self._router.exec(sess.sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
+        now = datetime.now(timezone.utc)
+        sess.last_activity_at = now
+        self._save_session(sess)
+
+        spec = self._router.registry.get_spec(sess.provider_id)
+        exec_cost = spec.pricing.estimate_cost_usd(
+            sess.vcpu, sess.ram_gb, max(0.01, res.duration_ms / 1000.0), gpu=sess.gpu
+        )
+        exec_rec = SessionExecutionRecord(
+            execution_id=f"sexec_{uuid.uuid4().hex[:12]}",
+            session_id=session_id,
+            tenant_id=tenant_id,
+            command=redact_text(command, max_len=2000),
+            exit_code=res.exit_code,
+            stdout=redact_text(res.stdout, max_len=8000),
+            stderr=redact_text(res.stderr, max_len=4000),
+            duration_ms=res.duration_ms,
+            cost_usd=exec_cost,
+            trace_id=trace_id,
+            created_at=now,
+        )
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                """
+                INSERT INTO session_executions (
+                    execution_id, session_id, tenant_id, command, exit_code,
+                    stdout, stderr, duration_ms, cost_usd, trace_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    exec_rec.execution_id,
+                    exec_rec.session_id,
+                    exec_rec.tenant_id,
+                    exec_rec.command,
+                    exec_rec.exit_code,
+                    exec_rec.stdout,
+                    exec_rec.stderr,
+                    exec_rec.duration_ms,
+                    exec_rec.cost_usd,
+                    exec_rec.trace_id,
+                    exec_rec.created_at.isoformat(),
+                ),
+            )
+        return exec_rec
+
+    def snapshot_session(
+        self,
+        session_id: str,
+        tenant_id: str,
+        name: Optional[str] = None,
+    ) -> SnapshotRecord:
+        sess = self._require_tenant_session(session_id, tenant_id)
+        if not sess.sandbox_id or sess.state not in (SessionState.ACTIVE, SessionState.PAUSED):
+            raise RuntimeError(f"Session '{session_id}' has no active sandbox to snapshot")
+        spec = self._router.registry.get_spec(sess.provider_id)
+        if not spec.capabilities.supports_snapshot:
+            raise NotImplementedError(
+                f"Provider '{sess.provider_id}' does not support verified snapshots (snapshot_support={spec.capabilities.snapshot_support})"
+            )
+
+        provider_snap_id = self._router.snapshot(sess.sandbox_id, name=name)
+        now = datetime.now(timezone.utc)
+        snap = SnapshotRecord(
+            snapshot_id=f"snp_{uuid.uuid4().hex[:12]}",
+            tenant_id=tenant_id,
+            workspace_id=sess.workspace_id,
+            session_id=session_id,
+            provider_id=sess.provider_id,
+            provider_snapshot_id=provider_snap_id,
+            support_level=spec.capabilities.snapshot_support,
+            region=spec.region,
+            image=sess.image,
+            created_at=now,
+        )
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                """
+                INSERT INTO snapshots (
+                    snapshot_id, tenant_id, workspace_id, session_id, provider_id,
+                    provider_snapshot_id, support_level, region, image, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snap.snapshot_id,
+                    snap.tenant_id,
+                    snap.workspace_id,
+                    snap.session_id,
+                    snap.provider_id,
+                    snap.provider_snapshot_id,
+                    snap.support_level,
+                    snap.region,
+                    snap.image,
+                    snap.created_at.isoformat(),
+                ),
+            )
+            self._router.store._conn.execute(
+                "UPDATE workspaces SET last_snapshot_id = ?, updated_at = ? WHERE workspace_id = ?",
+                (snap.snapshot_id, now.isoformat(), sess.workspace_id),
+            )
+        sess.last_snapshot_id = snap.snapshot_id
+        self._save_session(sess)
+        return snap
+
+    def get_snapshot(self, snapshot_id: str, tenant_id: str) -> Optional[SnapshotRecord]:
+        with self._router.store._lock:
+            row = self._router.store._conn.execute(
+                "SELECT * FROM snapshots WHERE snapshot_id = ? AND tenant_id = ?",
+                (snapshot_id, tenant_id),
+            ).fetchone()
+            if not row:
+                return None
+            return SnapshotRecord(
+                snapshot_id=row["snapshot_id"],
+                tenant_id=row["tenant_id"],
+                workspace_id=row["workspace_id"],
+                session_id=row["session_id"],
+                provider_id=row["provider_id"],
+                provider_snapshot_id=row["provider_snapshot_id"],
+                support_level=row["support_level"],
+                region=row["region"],
+                image=row["image"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
+
+    def pause_session(self, session_id: str, tenant_id: str) -> AgentSessionRecord:
+        """
+        Pause an active Agent Session across HTTP requests.
+        Uses `native_pause` if provider supports it; otherwise uses explicit
+        `snapshot_rebuild` (never fakes native pause).
+        """
+        sess = self._require_tenant_session(session_id, tenant_id)
+        if sess.state != SessionState.ACTIVE or not sess.sandbox_id:
+            raise RuntimeError(f"Session '{session_id}' is not active")
+
+        spec = self._router.registry.get_spec(sess.provider_id)
+        if spec.capabilities.supports_pause_resume:
+            self._router.pause(sess.sandbox_id)
+            sess.pause_strategy = PauseStrategy.NATIVE_PAUSE
+            sess.state = SessionState.PAUSED
+        elif spec.capabilities.supports_snapshot:
+            snap = self.snapshot_session(session_id, tenant_id)
+            old_sbx = sess.sandbox_id
+            self._router.terminate(old_sbx, reason="session_paused_snapshot_rebuild")
+            sess.sandbox_id = None
+            sess.last_snapshot_id = snap.snapshot_id
+            sess.pause_strategy = PauseStrategy.SNAPSHOT_REBUILD
+            sess.state = SessionState.PAUSED
+        else:
+            raise NotImplementedError(
+                f"Provider '{sess.provider_id}' supports neither native pause nor restorable snapshots"
+            )
+
+        sess.last_activity_at = datetime.now(timezone.utc)
+        self._save_session(sess)
+        self._router.store.log_event(
+            action="session_paused",
+            tenant_id=tenant_id,
+            provider_id=sess.provider_id,
+            details={"session_id": session_id, "strategy": sess.pause_strategy.value, "snapshot_id": sess.last_snapshot_id},
+        )
+        return sess
+
+    def resume_session(self, session_id: str, tenant_id: str) -> AgentSessionRecord:
+        sess = self._require_tenant_session(session_id, tenant_id)
+        if sess.state != SessionState.PAUSED:
+            raise RuntimeError(f"Session '{session_id}' is in state '{sess.state.value}', not paused")
+
+        if sess.pause_strategy == PauseStrategy.NATIVE_PAUSE and sess.sandbox_id:
+            self._router.resume(sess.sandbox_id)
+            sess.state = SessionState.ACTIVE
+        elif sess.pause_strategy == PauseStrategy.SNAPSHOT_REBUILD and sess.last_snapshot_id:
+            snap = self.get_snapshot(sess.last_snapshot_id, tenant_id=tenant_id)
+            if not snap:
+                raise RuntimeError(f"Snapshot '{sess.last_snapshot_id}' missing for session resume")
+            req = SandboxRequest(
+                vcpu=sess.vcpu,
+                ram_gb=sess.ram_gb,
+                gpu=sess.gpu,
+                image=sess.image,
+                workspace_id=sess.workspace_id,
+                template_version=sess.template_version,
+                allow_providers=[sess.provider_id],
+            )
+            new_box = self._router.spawn(req, tenant_id=tenant_id)
+            adapter = self._router._adapters[sess.provider_id]
+            adapter.restore_snapshot(new_box.record.provider_sandbox_id, snap.provider_snapshot_id)
+            sess.sandbox_id = new_box.sandbox_id
+            sess.state = SessionState.ACTIVE
+        else:
+            raise RuntimeError(f"Cannot resume session '{session_id}' with strategy={sess.pause_strategy}")
+
+        sess.last_activity_at = datetime.now(timezone.utc)
+        self._save_session(sess)
+        self._router.store.log_event(
+            action="session_resumed",
+            tenant_id=tenant_id,
+            sandbox_id=sess.sandbox_id,
+            provider_id=sess.provider_id,
+            details={"session_id": session_id, "strategy": sess.pause_strategy.value if sess.pause_strategy else None},
+        )
+        return sess
+
+    def record_artifact(
+        self,
+        session_id: str,
+        tenant_id: str,
+        name: str,
+        remote_path: str,
+    ) -> ArtifactRecord:
+        sess = self._require_tenant_session(session_id, tenant_id)
+        if not sess.sandbox_id or sess.state != SessionState.ACTIVE:
+            raise RuntimeError(f"Session '{session_id}' is not active")
+        raw = self._router.download_file(sess.sandbox_id, remote_path)
+        art = ArtifactRecord(
+            artifact_id=f"art_{uuid.uuid4().hex[:12]}",
+            tenant_id=tenant_id,
+            workspace_id=sess.workspace_id,
+            session_id=session_id,
+            name=name,
+            remote_path=remote_path,
+            size_bytes=len(raw),
+            sha256=hashlib.sha256(raw).hexdigest(),
+        )
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                """
+                INSERT INTO artifacts (
+                    artifact_id, tenant_id, workspace_id, session_id,
+                    name, remote_path, size_bytes, sha256, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    art.artifact_id,
+                    art.tenant_id,
+                    art.workspace_id,
+                    art.session_id,
+                    art.name,
+                    art.remote_path,
+                    art.size_bytes,
+                    art.sha256,
+                    art.created_at.isoformat(),
+                ),
+            )
+        return art
+
+    def list_artifacts(self, session_id: str, tenant_id: str) -> List[ArtifactRecord]:
+        self._require_tenant_session(session_id, tenant_id)
+        with self._router.store._lock:
+            rows = self._router.store._conn.execute(
+                "SELECT * FROM artifacts WHERE session_id = ? AND tenant_id = ? ORDER BY created_at DESC",
+                (session_id, tenant_id),
+            ).fetchall()
+            return [
+                ArtifactRecord(
+                    artifact_id=r["artifact_id"],
+                    tenant_id=r["tenant_id"],
+                    workspace_id=r["workspace_id"],
+                    session_id=r["session_id"],
+                    name=r["name"],
+                    remote_path=r["remote_path"],
+                    size_bytes=int(r["size_bytes"]),
+                    sha256=r["sha256"],
+                    created_at=datetime.fromisoformat(r["created_at"]),
+                )
+                for r in rows
+            ]
+
+    def close_session(
+        self,
+        session_id: str,
+        tenant_id: str,
+        archive_workspace: bool = False,
+    ) -> AgentSessionRecord:
+        sess = self._require_tenant_session(session_id, tenant_id)
+        if sess.sandbox_id:
+            try:
+                self._router.terminate(sess.sandbox_id, reason="session_closed")
+            except Exception:
+                pass
+            sess.sandbox_id = None
+        now = datetime.now(timezone.utc)
+        sess.state = SessionState.CLOSED
+        sess.closed_at = now
+        sess.last_activity_at = now
+        self._save_session(sess)
+        if archive_workspace:
+            self.archive_workspace(sess.workspace_id, tenant_id=tenant_id)
+        self._router.store.log_event(
+            action="session_closed",
+            tenant_id=tenant_id,
+            provider_id=sess.provider_id,
+            details={"session_id": session_id, "archive_workspace": archive_workspace},
+        )
+        return sess

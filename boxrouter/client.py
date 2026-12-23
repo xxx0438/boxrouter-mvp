@@ -1,0 +1,508 @@
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from boxrouter.adapters import AdapterError, ProviderAdapter, create_adapter
+from boxrouter.async_engine import AsyncConcurrencyEngine
+from boxrouter.batch_optimizer import BatchCostOptimizer
+from boxrouter.governance import GovernanceStore, TTLReaper
+from boxrouter.models import (
+    AuditEvent,
+    BatchExecutionResult,
+    BatchPlan,
+    BatchRequest,
+    CostSource,
+    ExecResult,
+    JobRecord,
+    ProviderSpec,
+    RouteDecision,
+    SandboxRecord,
+    SandboxRequest,
+    SandboxState,
+    TaskRecord,
+    TaskStatus,
+)
+from boxrouter.pool import WarmSandboxPool
+from boxrouter.registry import ProviderRegistry
+from boxrouter.router import WorkloadAwareRouter
+from boxrouter.scheduler import DurableScheduler
+from boxrouter.sessions import SessionManager
+from boxrouter.vault import SecretVault
+from boxrouter.policy import PolicyEngine
+from boxrouter.finops import FinOpsEngine
+
+
+class NoEligibleProviderError(RuntimeError):
+    """Raised when no provider satisfies the workload constraints or all failovers fail."""
+
+    def __init__(self, message: str, decision: Optional[RouteDecision] = None) -> None:
+        super().__init__(message)
+        self.decision = decision
+
+
+class SandboxSession:
+    """Context-managed handle to a live BoxRouter sandbox."""
+
+    def __init__(self, router: "BoxRouter", record: SandboxRecord) -> None:
+        self._router = router
+        self.record = record
+        self._closed = False
+
+    @property
+    def sandbox_id(self) -> str:
+        return self.record.sandbox_id
+
+    @property
+    def provider_id(self) -> str:
+        return self.record.provider_id
+
+    def exec(
+        self,
+        command: str,
+        timeout_sec: int = 120,
+        env_vars: Optional[Dict[str, str]] = None,
+    ) -> ExecResult:
+        return self._router.exec(self.sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
+
+    def upload_file(self, remote_path: str, content: bytes | str) -> None:
+        raw = content.encode("utf-8") if isinstance(content, str) else content
+        self._router.upload_file(self.sandbox_id, remote_path, raw)
+
+    def download_file(self, remote_path: str) -> bytes:
+        return self._router.download_file(self.sandbox_id, remote_path)
+
+    def pause(self) -> SandboxRecord:
+        self.record = self._router.pause(self.sandbox_id)
+        return self.record
+
+    def resume(self) -> SandboxRecord:
+        self.record = self._router.resume(self.sandbox_id)
+        return self.record
+
+    def snapshot(self, name: Optional[str] = None) -> str:
+        return self._router.snapshot(self.sandbox_id, name=name)
+
+    def terminate(self, reason: str = "client_terminated") -> SandboxRecord:
+        if not self._closed:
+            self.record = self._router.terminate(self.sandbox_id, reason=reason)
+            self._closed = True
+        return self.record
+
+    def __enter__(self) -> "SandboxSession":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.terminate(reason="context_exit")
+
+
+class BoxRouter:
+    """
+    BoxRouter v0.5 — Secure & Executable Control Plane.
+
+    - Tenant- & workspace-isolated WarmSandboxPool with verifiable cleanup.
+    - Explicit API / Worker / All-in-one run modes with worker heartbeats.
+    - SQL-level tenant isolation across Jobs, Tasks, Sandboxes, Pool, Audit & Metrics.
+    """
+
+    def __init__(
+        self,
+        catalog_path: Optional[Path] = None,
+        db_path: str = ":memory:",
+        allow_simulated_cloud: bool = False,
+        enable_ttl_reaper: bool = True,
+        reaper_interval_sec: float = 5.0,
+        providers: Optional[List[ProviderSpec]] = None,
+        num_workers: int = 8,
+        start_background_workers: bool = False,
+        owner_id: Optional[str] = None,
+    ) -> None:
+        self.owner_id = owner_id or f"node_{uuid.uuid4().hex[:8]}"
+        self.store = GovernanceStore(db_path=db_path)
+        self.allow_simulated_cloud = allow_simulated_cloud
+        self.registry = ProviderRegistry(
+            catalog_path=catalog_path,
+            providers=providers,
+            store=self.store,
+            owner_id=self.owner_id,
+            allow_simulated_cloud=allow_simulated_cloud,
+        )
+        self.finops = FinOpsEngine(self)
+        self.router = WorkloadAwareRouter(self.registry, finops=self.finops)
+        self.batch_optimizer = BatchCostOptimizer(self.registry)
+        self._adapters: Dict[str, ProviderAdapter] = {}
+        self._lock = threading.RLock()
+
+        for spec in self.registry.list_specs():
+            self._adapters[spec.id] = create_adapter(spec, allow_simulated_cloud=allow_simulated_cloud)
+
+        self.warm_pool = WarmSandboxPool(self, owner_id=self.owner_id)
+        self.scheduler = DurableScheduler(self, num_workers=num_workers, worker_prefix=self.owner_id)
+        self.sessions = SessionManager(self)
+        self.vault = SecretVault(self)
+        self.policy = PolicyEngine(self)
+        self.concurrency_engine = AsyncConcurrencyEngine(self, max_global_concurrency=num_workers)
+
+        self.reaper = TTLReaper(
+            store=self.store,
+            terminate_fn=lambda sid, reason: self.terminate(sid, reason=reason),
+            interval_sec=reaper_interval_sec,
+        )
+        if enable_ttl_reaper:
+            self.reaper.start()
+        if start_background_workers:
+            self.scheduler.recover_on_startup()
+            self.scheduler.start_workers()
+
+    def register_adapter(self, provider_id: str, adapter: ProviderAdapter) -> None:
+        with self._lock:
+            self._adapters[provider_id] = adapter
+
+    def explain_route(self, request: SandboxRequest) -> RouteDecision:
+        return self.router.route(request)
+
+    def plan_batch(self, request: BatchRequest, allow_queued_overflow: bool = True) -> BatchPlan:
+        return self.batch_optimizer.plan_batch(request, allow_queued_overflow=allow_queued_overflow)
+
+    def submit_job(
+        self,
+        request: BatchRequest,
+        tenant_id: str = "default",
+        trace_id: Optional[str] = None,
+    ) -> JobRecord:
+        return self.scheduler.submit_job(request, tenant_id=tenant_id, trace_id=trace_id)
+
+    def get_job(self, job_id: str, tenant_id: Optional[str] = None) -> Optional[JobRecord]:
+        return self.store.get_job(job_id, tenant_id=tenant_id)
+
+    def list_job_tasks(
+        self,
+        job_id: str,
+        tenant_id: Optional[str] = None,
+        status: Optional[TaskStatus] = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> List[TaskRecord]:
+        return self.store.list_tasks(
+            job_id=job_id, tenant_id=tenant_id, status=status, offset=offset, limit=limit
+        )
+
+    def cancel_job(self, job_id: str, tenant_id: Optional[str] = None) -> Optional[JobRecord]:
+        rec = self.store.cancel_job(job_id, tenant_id=tenant_id)
+        if rec:
+            self.store.log_event(action="job_cancelled", job_id=job_id, tenant_id=rec.tenant_id)
+        return rec
+
+    async def execute_batch_async(
+        self, request: BatchRequest, use_warm_pool: bool = True, tenant_id: str = "default"
+    ) -> BatchExecutionResult:
+        return await self.concurrency_engine.execute_batch_async(
+            request, use_warm_pool=use_warm_pool, tenant_id=tenant_id
+        )
+
+    def execute_batch(
+        self, request: BatchRequest, use_warm_pool: bool = True, tenant_id: str = "default"
+    ) -> BatchExecutionResult:
+        job = self.submit_job(request, tenant_id=tenant_id)
+        return self.scheduler.run_job_to_completion(job.job_id, use_warm_pool=use_warm_pool)
+
+    def metrics(self, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+        snap = self.store.metrics_snapshot(tenant_id=tenant_id)
+        snap["warm_pool"] = self.warm_pool.stats(tenant_id=tenant_id)
+        if tenant_id is None:
+            snap["providers"] = self.registry.snapshot_status()
+        return snap
+
+    def spawn(
+        self,
+        request: Optional[SandboxRequest] = None,
+        tenant_id: str = "default",
+        **kwargs: Any,
+    ) -> SandboxSession:
+        req = request or SandboxRequest(**kwargs)
+        decision = self.router.route(req)
+        if not decision.selected_provider:
+            self.store.log_event(
+                action="route_failed",
+                tenant_id=tenant_id,
+                status="error",
+                details={
+                    "workload": req.workload.value,
+                    "candidates": [c.model_dump() for c in decision.candidates],
+                },
+            )
+            raise NoEligibleProviderError(
+                f"No eligible provider found for workload={req.workload.value}, "
+                f"isolation>={req.min_isolation.value}, privacy={req.privacy_zone.value}",
+                decision=decision,
+            )
+
+        attempt_order = [decision.selected_provider] + decision.fallback_chain
+        candidate_map = {c.provider_id: c for c in decision.candidates}
+        errors: List[str] = []
+
+        for pid in attempt_order:
+            cand = candidate_map[pid]
+            spec = self.registry.get_spec(pid)
+            adapter = self._adapters[pid]
+
+            lease_id = self.registry.reserve_capacity(
+                pid, cand.estimated_cost_usd, cand.uses_free_tier, ttl_sec=max(60, req.timeout_sec + 30)
+            )
+            if not lease_id:
+                errors.append(f"{pid}: capacity reservation raced/full")
+                continue
+
+            t0 = time.perf_counter()
+            try:
+                spawn_req = req
+                if req.secret_refs:
+                    resolved_env, _ = self.vault.resolve_for_execution(tenant_id, req.secret_refs, workspace_id=req.workspace_id)
+                    spawn_req = req.model_copy(deep=True)
+                    spawn_req.env_vars = {**req.env_vars, **resolved_env}
+                native_id = adapter.spawn(spawn_req)
+                cold_start_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                self.registry.record_success(pid, cold_start_ms=cold_start_ms)
+                tt_label = req.task_type.value if req.task_type else req.workload.value
+                self.finops.record_telemetry(
+                    provider_id=pid,
+                    task_type=tt_label,
+                    cold_start_ms=cold_start_ms,
+                    cost_usd=cand.effective_cost_usd,
+                    succeeded=True,
+                )
+
+                now = datetime.now(timezone.utc)
+                sandbox_id = f"sbx_{uuid.uuid4().hex[:12]}"
+                self.store.bind_lease_sandbox(lease_id, sandbox_id)
+
+                record = SandboxRecord(
+                    sandbox_id=sandbox_id,
+                    tenant_id=tenant_id,
+                    workspace_id=req.workspace_id,
+                    provider_id=pid,
+                    provider_sandbox_id=native_id,
+                    state=SandboxState.RUNNING,
+                    workload=req.workload,
+                    vcpu=req.vcpu,
+                    ram_gb=req.ram_gb,
+                    gpu=req.gpu,
+                    image=req.image,
+                    isolation=spec.effective_isolation(),
+                    privacy_zone=req.privacy_zone,
+                    timeout_sec=req.timeout_sec,
+                    enforces_timeout=spec.capabilities.supports_native_ttl,
+                    reserved_cost_usd=cand.estimated_cost_usd,
+                    cost_source=CostSource.ESTIMATED_ONLY,
+                    uses_free_tier=cand.uses_free_tier,
+                    created_at=now,
+                    expires_at=now + timedelta(seconds=req.timeout_sec),
+                    route_decision=decision,
+                    metadata=req.metadata,
+                )
+                self.store.save_sandbox(record)
+                self.finops.record_execution_cost(
+                    tenant_id=tenant_id,
+                    provider_id=pid,
+                    estimated_cost_usd=cand.estimated_cost_usd,
+                    runtime_calculated_cost_usd=cand.effective_cost_usd,
+                    provider_resource_id=native_id,
+                    sandbox_id=sandbox_id,
+                    project_id=req.project_id,
+                    agent_id=req.agent_id,
+                    task_type=req.task_type.value if req.task_type else req.workload.value,
+                    duration_sec=max(1.0, cold_start_ms / 1000.0),
+                    vcpu=req.vcpu,
+                )
+                self.store.log_event(
+                    action="spawn",
+                    tenant_id=tenant_id,
+                    sandbox_id=sandbox_id,
+                    provider_id=pid,
+                    status="ok",
+                    latency_ms=cold_start_ms,
+                    cost_usd=cand.effective_cost_usd,
+                    details={
+                        "workspace_id": req.workspace_id,
+                        "burst_triggered": decision.burst_triggered,
+                        "burst_reason": decision.burst_reason,
+                        "uses_free_tier": cand.uses_free_tier,
+                        "simulation": spec.simulation,
+                        "effective_isolation": spec.effective_isolation().value,
+                        "failover_attempts": len(errors),
+                    },
+                )
+                return SandboxSession(self, record)
+            except Exception as exc:
+                self.registry.release_capacity(
+                    pid, cand.estimated_cost_usd, 0.0, cand.uses_free_tier, lease_id=lease_id
+                )
+                self.registry.record_failure(pid, str(exc))
+                tt_label = req.task_type.value if req.task_type else req.workload.value
+                self.finops.record_telemetry(
+                    provider_id=pid,
+                    task_type=tt_label,
+                    cold_start_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    cost_usd=0.0,
+                    succeeded=False,
+                )
+                errors.append(f"{pid}: {exc}")
+                self.store.log_event(
+                    action="spawn_failover",
+                    tenant_id=tenant_id,
+                    provider_id=pid,
+                    status="error",
+                    details={"error": str(exc)},
+                )
+
+        raise NoEligibleProviderError(
+            "All candidate providers failed during spawn: " + "; ".join(errors),
+            decision=decision,
+        )
+
+    def _require_record(self, sandbox_id: str) -> SandboxRecord:
+        rec = self.store.get_sandbox(sandbox_id)
+        if not rec:
+            raise KeyError(f"Sandbox '{sandbox_id}' not found")
+        return rec
+
+    def exec(
+        self,
+        sandbox_id: str,
+        command: str,
+        timeout_sec: int = 120,
+        env_vars: Optional[Dict[str, str]] = None,
+    ) -> ExecResult:
+        rec = self._require_record(sandbox_id)
+        if rec.state != SandboxState.RUNNING:
+            raise AdapterError(f"Sandbox '{sandbox_id}' is in state '{rec.state.value}', not running")
+        adapter = self._adapters[rec.provider_id]
+        result = adapter.exec(rec.provider_sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
+        self.store.log_event(
+            action="exec",
+            tenant_id=rec.tenant_id,
+            sandbox_id=sandbox_id,
+            provider_id=rec.provider_id,
+            status="ok" if result.exit_code == 0 else ("timed_out" if result.exit_code == 124 else "nonzero_exit"),
+            latency_ms=result.duration_ms,
+            details={"command": command[:200], "exit_code": result.exit_code},
+        )
+        return result
+
+    def upload_file(self, sandbox_id: str, remote_path: str, content: bytes) -> None:
+        rec = self._require_record(sandbox_id)
+        self._adapters[rec.provider_id].upload_file(rec.provider_sandbox_id, remote_path, content)
+        self.store.log_event(
+            action="upload_file",
+            tenant_id=rec.tenant_id,
+            sandbox_id=sandbox_id,
+            provider_id=rec.provider_id,
+            details={"path": remote_path, "bytes": len(content)},
+        )
+
+    def download_file(self, sandbox_id: str, remote_path: str) -> bytes:
+        rec = self._require_record(sandbox_id)
+        data = self._adapters[rec.provider_id].download_file(rec.provider_sandbox_id, remote_path)
+        self.store.log_event(
+            action="download_file",
+            tenant_id=rec.tenant_id,
+            sandbox_id=sandbox_id,
+            provider_id=rec.provider_id,
+            details={"path": remote_path, "bytes": len(data)},
+        )
+        return data
+
+    def pause(self, sandbox_id: str) -> SandboxRecord:
+        rec = self._require_record(sandbox_id)
+        self._adapters[rec.provider_id].pause(rec.provider_sandbox_id)
+        rec.state = SandboxState.PAUSED
+        self.store.save_sandbox(rec)
+        self.store.log_event(action="pause", tenant_id=rec.tenant_id, sandbox_id=sandbox_id, provider_id=rec.provider_id)
+        return rec
+
+    def resume(self, sandbox_id: str) -> SandboxRecord:
+        rec = self._require_record(sandbox_id)
+        self._adapters[rec.provider_id].resume(rec.provider_sandbox_id)
+        rec.state = SandboxState.RUNNING
+        self.store.save_sandbox(rec)
+        self.store.log_event(action="resume", tenant_id=rec.tenant_id, sandbox_id=sandbox_id, provider_id=rec.provider_id)
+        return rec
+
+    def snapshot(self, sandbox_id: str, name: Optional[str] = None) -> str:
+        rec = self._require_record(sandbox_id)
+        snap_id = self._adapters[rec.provider_id].snapshot(rec.provider_sandbox_id, name=name)
+        self.store.log_event(
+            action="snapshot",
+            tenant_id=rec.tenant_id,
+            sandbox_id=sandbox_id,
+            provider_id=rec.provider_id,
+            details={"snapshot_id": snap_id},
+        )
+        return snap_id
+
+    def terminate(self, sandbox_id: str, reason: str = "client_terminated") -> SandboxRecord:
+        with self._lock:
+            rec = self._require_record(sandbox_id)
+            if rec.state == SandboxState.TERMINATED:
+                return rec
+            try:
+                self._adapters[rec.provider_id].terminate(rec.provider_sandbox_id)
+            finally:
+                now = datetime.now(timezone.utc)
+                elapsed_sec = max(0.01, (now - rec.created_at).total_seconds())
+                spec = self.registry.get_spec(rec.provider_id)
+                actual_cost = spec.pricing.estimate_cost_usd(
+                    vcpu=rec.vcpu,
+                    ram_gb=rec.ram_gb,
+                    duration_sec=elapsed_sec,
+                    gpu=rec.gpu,
+                )
+                rec.actual_cost_usd = actual_cost
+                rec.cost_source = CostSource.RUNTIME_MEASURED
+                rec.state = SandboxState.TERMINATED
+                rec.terminated_at = now
+                self.store.save_sandbox(rec)
+                self.registry.release_capacity(
+                    rec.provider_id,
+                    reserved_cost_usd=rec.reserved_cost_usd,
+                    actual_cost_usd=actual_cost,
+                    used_free_tier=rec.uses_free_tier,
+                    sandbox_id=sandbox_id,
+                )
+                self.store.log_event(
+                    action="terminate",
+                    tenant_id=rec.tenant_id,
+                    sandbox_id=sandbox_id,
+                    provider_id=rec.provider_id,
+                    cost_usd=actual_cost,
+                    details={"reason": reason, "elapsed_sec": round(elapsed_sec, 3)},
+                )
+            return rec
+
+    def list_sandboxes(
+        self, state: Optional[SandboxState] = None, tenant_id: Optional[str] = None
+    ) -> List[SandboxRecord]:
+        return self.store.list_sandboxes(state=state, tenant_id=tenant_id)
+
+    def list_audit_events(
+        self,
+        sandbox_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[AuditEvent]:
+        return self.store.list_audit_events(sandbox_id=sandbox_id, tenant_id=tenant_id, limit=limit)
+
+    def close(self) -> None:
+        self.scheduler.stop_workers()
+        self.reaper.stop()
+        self.warm_pool.drain()
+        for rec in self.store.list_sandboxes(state=SandboxState.RUNNING):
+            try:
+                self.terminate(rec.sandbox_id, reason="router_shutdown")
+            except Exception:
+                pass
+        self.store.close()

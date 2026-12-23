@@ -1,0 +1,824 @@
+from __future__ import annotations
+import uuid
+
+import base64
+import os
+import threading
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from typing import Any, Deque, Dict, Optional
+from boxrouter.finops import OverBudgetAction
+from boxrouter.diagnostics import run_doctor, slo_snapshot
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from boxrouter.adapters.base import AdapterError
+from boxrouter.client import BoxRouter, NoEligibleProviderError
+from boxrouter.models import BatchRequest, SandboxRequest, SandboxState, TaskStatus
+from boxrouter.policy import EgressPolicy, TenantPolicyRule, evaluate_egress
+from boxrouter.security import APIKeyManager, AuthPrincipal, redact_text
+
+
+class ExecPayload(BaseModel):
+    command: str
+    timeout_sec: int = 120
+    env_vars: Optional[Dict[str, str]] = None
+
+
+class FileUploadPayload(BaseModel):
+    path: str
+    content_b64: str
+
+
+class SnapshotPayload(BaseModel):
+    name: Optional[str] = None
+
+
+class PrewarmPayload(BaseModel):
+    request: SandboxRequest
+    count: int = 2
+
+
+class CreateKeyPayload(BaseModel):
+    tenant_id: str
+    role: str = "tenant"
+    ttl_sec: Optional[int] = None
+
+
+
+
+class PutSecretPayload(BaseModel):
+    name: str
+    value: str
+    project_id: str = "default"
+    workspace_id: Optional[str] = None
+    ttl_sec: Optional[int] = None
+
+
+class EgressCheckPayload(BaseModel):
+    target_host: str
+    target_port: int = 443
+    policy: Optional[EgressPolicy] = None
+
+
+class CreateWorkspacePayload(BaseModel):
+    name: str
+    project_id: str = "default"
+    template_version: str = "v1"
+    git_repo: Optional[str] = None
+    git_branch: Optional[str] = None
+
+
+class CreateSessionPayload(BaseModel):
+    workspace_id: str
+    request: Optional[SandboxRequest] = None
+    max_idle_sec: int = 1800
+    max_duration_sec: int = 14400
+
+
+class CloseSessionPayload(BaseModel):
+    archive_workspace: bool = False
+
+
+class RecordArtifactPayload(BaseModel):
+    name: str
+    remote_path: str
+
+
+class RotateKeyPayload(BaseModel):
+    grace_period_sec: int = 300
+
+
+class TenantRateLimiter:
+    def __init__(self, max_requests_per_min: int = 600) -> None:
+        self.max_rpm = max_requests_per_min
+        self._lock = threading.Lock()
+        self._buckets: Dict[str, Deque[float]] = {}
+
+    def check(self, tenant_id: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - 60.0
+        with self._lock:
+            q = self._buckets.setdefault(tenant_id, deque())
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= self.max_rpm:
+                return False
+            q.append(now)
+            return True
+
+
+def _parse_api_keys_env() -> Dict[str, str]:
+    """Parse BOXROUTER_API_KEYS in format `key1:tenantA,key2:tenantB:admin`."""
+    raw = os.environ.get("BOXROUTER_API_KEYS", "").strip()
+    if not raw:
+        return {}
+    mapping: Dict[str, str] = {}
+    for pair in raw.split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        if ":" in pair:
+            k, rest = pair.split(":", 1)
+            mapping[k.strip()] = rest.strip()
+        else:
+            mapping[pair] = "default"
+    return mapping
+
+
+class UsageImportPayload(BaseModel):
+    adapter_format: str = "e2b"
+    record_kind: str = "provider_reported"
+    payload: Any
+    tolerance_usd: float = 0.005
+    tolerance_pct: float = 0.05
+
+
+class SetBudgetPayload(BaseModel):
+    project_id: str = "*"
+    agent_id: str = "*"
+    provider_id: str = "*"
+    daily_limit_usd: Optional[float] = None
+    monthly_limit_usd: Optional[float] = None
+    max_concurrent: Optional[int] = None
+    max_duration_sec: Optional[int] = None
+    max_gpu_hours_daily: Optional[float] = None
+    max_daily_tasks: Optional[int] = None
+    over_budget_action: OverBudgetAction = OverBudgetAction.REJECT
+
+
+class BudgetCheckPayload(BaseModel):
+    estimated_cost_usd: float
+    project_id: str = "default"
+    agent_id: str = "default"
+    provider_id: Optional[str] = None
+    duration_sec: int = 0
+
+
+def create_app(
+    router: Optional[BoxRouter] = None,
+    db_path: Optional[str] = None,
+    allow_simulated_cloud: Optional[bool] = None,
+    api_keys: Optional[Dict[str, str]] = None,
+    key_manager: Optional[APIKeyManager] = None,
+    run_mode: Optional[str] = None,  # "all-in-one" | "api"
+    max_tasks_per_job: int = 25000,
+    max_requests_per_min: int = 600,
+) -> FastAPI:
+    resolved_mode = (run_mode or os.environ.get("BOXROUTER_RUN_MODE", "all-in-one")).lower()
+
+    if router is None:
+        resolved_db = db_path or os.environ.get("BOXROUTER_DB_PATH", "boxrouter_control_plane.db")
+        resolved_sim = (
+            allow_simulated_cloud
+            if allow_simulated_cloud is not None
+            else os.environ.get("BOXROUTER_SIMULATE_CLOUD", "0") == "1"
+        )
+        router = BoxRouter(
+            db_path=resolved_db,
+            allow_simulated_cloud=resolved_sim,
+            start_background_workers=False,
+        )
+
+    km = key_manager or APIKeyManager(api_keys if api_keys is not None else _parse_api_keys_env())
+    limiter = TenantRateLimiter(max_requests_per_min=max_requests_per_min)
+
+    app = FastAPI(
+        title="BoxRouter Control Plane",
+        version="1.0.0",
+        description="Provider-neutral Agent Sandbox Control Plane (v0.5: tenant-isolated Warm Pool, runnable API/Worker modes, RBAC).",
+    )
+
+    @app.on_event("startup")
+    def _on_startup() -> None:
+        if resolved_mode == "all-in-one":
+            app.state.router.scheduler.recover_on_startup()
+            app.state.router.scheduler.start_workers()
+
+    @app.on_event("shutdown")
+    def _on_shutdown() -> None:
+        if resolved_mode == "all-in-one":
+            app.state.router.scheduler.stop_workers()
+            app.state.router.warm_pool.drain()
+
+    @app.middleware("http")
+    async def request_id_middleware(request: Request, call_next: Any):
+        req_id = request.headers.get("X-Request-Id") or f"req_{uuid.uuid4().hex[:12]}"
+        response = await call_next(request)
+        response.headers["X-Request-Id"] = req_id
+        response.headers["X-BoxRouter-Version"] = "1.0.0"
+        return response
+
+    app.state.router = router
+    app.state.key_manager = km
+    app.state.run_mode = resolved_mode
+    app.state.max_tasks_per_job = max_tasks_per_job
+
+    def require_principal(
+        authorization: Optional[str] = Header(default=None),
+        x_api_key: Optional[str] = Header(default=None),
+    ) -> AuthPrincipal:
+        token: Optional[str] = None
+        if authorization and authorization.lower().startswith("bearer "):
+            token = authorization[7:].strip()
+        elif x_api_key:
+            token = x_api_key.strip()
+        if not token:
+            raise HTTPException(status_code=401, detail="Missing API key")
+        principal = app.state.key_manager.authenticate(token)
+        if not principal:
+            raise HTTPException(status_code=401, detail="Invalid, expired, or disabled API key")
+        if not limiter.check(principal.tenant_id):
+            raise HTTPException(status_code=429, detail="Tenant rate limit exceeded")
+        return principal
+
+    def require_admin(principal: AuthPrincipal = Depends(require_principal)) -> AuthPrincipal:
+        if principal.role != "admin":
+            raise HTTPException(status_code=403, detail="Admin role required for global operational views")
+        return principal
+
+    @app.get("/health")
+    def health() -> Dict[str, Any]:
+        return {
+            "status": "ok",
+            "version": "0.8.0",
+            "run_mode": app.state.run_mode,
+            "simulation_enabled": app.state.router.allow_simulated_cloud,
+        }
+
+    @app.get("/ready")
+    def ready() -> Any:
+        snap = app.state.router.store.readiness_snapshot()
+        snap["run_mode"] = app.state.run_mode
+        if not snap["ready"]:
+            return JSONResponse(status_code=503, content=snap)
+        return snap
+
+    # --- Tenant View Endpoints ---
+
+    @app.get("/v1/providers")
+    def list_providers(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        """Tenant View: sanitized capability catalog without exposing global concurrency or other tenants."""
+        catalog = []
+        for s in app.state.router.registry.list_specs(enabled_only=True):
+            catalog.append({
+                "id": s.id,
+                "name": s.name,
+                "tier": s.tier.value,
+                "simulation": s.simulation,
+                "effective_isolation": s.effective_isolation().value,
+                "capabilities": s.capabilities.model_dump(),
+                "region": s.region,
+            })
+        return {"tenant_id": principal.tenant_id, "providers": catalog}
+
+    @app.get("/v1/metrics")
+    def get_tenant_metrics(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        """Tenant View: strictly scoped to the authenticated tenant."""
+        return app.state.router.metrics(tenant_id=principal.tenant_id)
+
+    @app.get("/v1/cost")
+    def get_tenant_cost(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        """Tenant View: strictly scoped to the authenticated tenant."""
+        return app.state.router.store.cost_summary(tenant_id=principal.tenant_id)
+
+    @app.get("/v1/pool/status")
+    def pool_status(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        return app.state.router.warm_pool.stats(tenant_id=principal.tenant_id)
+
+    @app.post("/v1/pool/prewarm")
+    def pool_prewarm(
+        payload: PrewarmPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        try:
+            ids = app.state.router.warm_pool.prewarm(
+                payload.request, count=payload.count, tenant_id=principal.tenant_id
+            )
+            return {
+                "tenant_id": principal.tenant_id,
+                "warmed_sandbox_ids": ids,
+                "pool": app.state.router.warm_pool.stats(tenant_id=principal.tenant_id),
+            }
+        except (NoEligibleProviderError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.post("/v1/route/dry-run")
+    def dry_run_route(
+        req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        return app.state.router.explain_route(req).model_dump(mode="json")
+
+    @app.post("/v1/batch/plan")
+    def plan_batch(
+        req: BatchRequest, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        total = sum(g.count for g in req.groups)
+        if total > app.state.max_tasks_per_job:
+            raise HTTPException(status_code=413, detail=f"Batch size {total} exceeds max limit {app.state.max_tasks_per_job}")
+        return app.state.router.plan_batch(req).model_dump(mode="json")
+
+    @app.post("/v1/jobs", status_code=202)
+    def submit_job(
+        req: BatchRequest, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        total = sum(g.count for g in req.groups)
+        if total > app.state.max_tasks_per_job:
+            raise HTTPException(status_code=413, detail=f"Job size {total} exceeds max limit {app.state.max_tasks_per_job}")
+        job = app.state.router.submit_job(req, tenant_id=principal.tenant_id)
+        return job.model_dump(mode="json")
+
+    @app.get("/v1/jobs/{job_id}")
+    def get_job(job_id: str, principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        rec = app.state.router.get_job(job_id, tenant_id=principal.tenant_id)
+        if not rec:
+            # Distinguish 403 vs 404 only for existence check without leaking details
+            exists = app.state.router.get_job(job_id)
+            if exists:
+                raise HTTPException(status_code=403, detail="Forbidden: job belongs to another tenant")
+            raise HTTPException(status_code=404, detail="Job not found")
+        return rec.model_dump(mode="json")
+
+    @app.get("/v1/jobs/{job_id}/tasks")
+    def list_job_tasks(
+        job_id: str,
+        status: Optional[TaskStatus] = Query(default=None),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=50, ge=1, le=500),
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> Dict[str, Any]:
+        rec = app.state.router.get_job(job_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.get_job(job_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Job not found")
+        tasks = app.state.router.list_job_tasks(
+            job_id=job_id, tenant_id=principal.tenant_id, status=status, offset=offset, limit=limit
+        )
+        return {
+            "job_id": job_id,
+            "offset": offset,
+            "limit": limit,
+            "count": len(tasks),
+            "tasks": [t.model_dump(mode="json") for t in tasks],
+        }
+
+    @app.post("/v1/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str, principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        rec = app.state.router.get_job(job_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.get_job(job_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Job not found")
+        cancelled = app.state.router.cancel_job(job_id, tenant_id=principal.tenant_id)
+        assert cancelled is not None
+        return cancelled.model_dump(mode="json")
+
+    @app.post("/v1/batch/execute")
+    async def execute_batch(
+        req: BatchRequest, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        total = sum(g.count for g in req.groups)
+        if total > app.state.max_tasks_per_job:
+            raise HTTPException(status_code=413, detail=f"Batch size {total} exceeds max limit {app.state.max_tasks_per_job}")
+        try:
+            result = await app.state.router.execute_batch_async(req, tenant_id=principal.tenant_id)
+            return result.model_dump(mode="json")
+        except NoEligibleProviderError as exc:
+            raise HTTPException(status_code=503, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.post("/v1/sandboxes")
+    def spawn_sandbox(
+        req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        try:
+            session = app.state.router.spawn(req, tenant_id=principal.tenant_id)
+            return session.record.model_dump(mode="json")
+        except NoEligibleProviderError as exc:
+            raise HTTPException(status_code=503, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.get("/v1/sandboxes")
+    def list_sandboxes(
+        state: Optional[SandboxState] = Query(default=None),
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> Dict[str, Any]:
+        records = app.state.router.list_sandboxes(state=state, tenant_id=principal.tenant_id)
+        return {"sandboxes": [r.model_dump(mode="json") for r in records]}
+
+    @app.post("/v1/sandboxes/{sandbox_id}/exec")
+    def exec_command(
+        sandbox_id: str, payload: ExecPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        rec = app.state.router.store.get_sandbox(sandbox_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.store.get_sandbox(sandbox_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Sandbox not found")
+        try:
+            res = app.state.router.exec(
+                sandbox_id, payload.command, timeout_sec=payload.timeout_sec, env_vars=payload.env_vars
+            )
+            return res.model_dump(mode="json")
+        except AdapterError as exc:
+            raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.post("/v1/sandboxes/{sandbox_id}/files")
+    def upload_file(
+        sandbox_id: str, payload: FileUploadPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        rec = app.state.router.store.get_sandbox(sandbox_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.store.get_sandbox(sandbox_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Sandbox not found")
+        try:
+            raw = base64.b64decode(payload.content_b64)
+            app.state.router.upload_file(sandbox_id, payload.path, raw)
+            return {"status": "uploaded", "path": payload.path, "bytes": len(raw)}
+        except AdapterError as exc:
+            raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.get("/v1/sandboxes/{sandbox_id}/files")
+    def download_file(
+        sandbox_id: str, path: str = Query(...), principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        rec = app.state.router.store.get_sandbox(sandbox_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.store.get_sandbox(sandbox_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Sandbox not found")
+        try:
+            raw = app.state.router.download_file(sandbox_id, path)
+            return {"path": path, "content_b64": base64.b64encode(raw).decode("ascii")}
+        except AdapterError as exc:
+            raise HTTPException(status_code=404, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.post("/v1/sandboxes/{sandbox_id}/snapshot")
+    def snapshot_sandbox(
+        sandbox_id: str, payload: SnapshotPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        rec = app.state.router.store.get_sandbox(sandbox_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.store.get_sandbox(sandbox_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Sandbox not found")
+        try:
+            snap_id = app.state.router.snapshot(sandbox_id, name=payload.name)
+            return {"sandbox_id": sandbox_id, "snapshot_id": snap_id}
+        except (AdapterError, NotImplementedError) as exc:
+            raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.delete("/v1/sandboxes/{sandbox_id}")
+    def terminate_sandbox(
+        sandbox_id: str, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        rec = app.state.router.store.get_sandbox(sandbox_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.store.get_sandbox(sandbox_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Sandbox not found")
+        return app.state.router.terminate(sandbox_id).model_dump(mode="json")
+
+    @app.get("/v1/audit")
+    def list_audit(
+        sandbox_id: Optional[str] = None,
+        limit: int = 50,
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> Dict[str, Any]:
+        events = app.state.router.list_audit_events(
+            sandbox_id=sandbox_id, tenant_id=principal.tenant_id, limit=limit
+        )
+        return {
+            "summary": app.state.router.store.cost_summary(tenant_id=principal.tenant_id),
+            "events": [e.model_dump(mode="json") for e in events],
+        }
+
+
+    # --- v0.6 Workspaces & Stateful Agent Sessions ---
+
+    @app.post("/v1/workspaces", status_code=201)
+    def create_workspace(
+        payload: CreateWorkspacePayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        ws = app.state.router.sessions.create_workspace(
+            tenant_id=principal.tenant_id,
+            name=payload.name,
+            project_id=payload.project_id,
+            template_version=payload.template_version,
+            git_repo=payload.git_repo,
+            git_branch=payload.git_branch,
+        )
+        return ws.model_dump(mode="json")
+
+    @app.get("/v1/workspaces")
+    def list_workspaces(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        wss = app.state.router.sessions.list_workspaces(tenant_id=principal.tenant_id)
+        return {"workspaces": [w.model_dump(mode="json") for w in wss]}
+
+    @app.post("/v1/sessions", status_code=201)
+    def create_session(
+        payload: CreateSessionPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        try:
+            sess = app.state.router.sessions.create_session(
+                tenant_id=principal.tenant_id,
+                workspace_id=payload.workspace_id,
+                request=payload.request,
+                max_idle_sec=payload.max_idle_sec,
+                max_duration_sec=payload.max_duration_sec,
+            )
+            return sess.model_dump(mode="json")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except NoEligibleProviderError as exc:
+            raise HTTPException(status_code=503, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.get("/v1/sessions/{session_id}")
+    def get_session(session_id: str, principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        sess = app.state.router.sessions.get_session(session_id, tenant_id=principal.tenant_id)
+        if not sess:
+            if app.state.router.sessions.get_session(session_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Session not found")
+        return sess.model_dump(mode="json")
+
+    @app.post("/v1/sessions/{session_id}/exec")
+    def exec_session(
+        session_id: str, payload: ExecPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        try:
+            rec = app.state.router.sessions.exec_in_session(
+                session_id=session_id,
+                tenant_id=principal.tenant_id,
+                command=payload.command,
+                timeout_sec=payload.timeout_sec,
+                env_vars=payload.env_vars,
+            )
+            return rec.model_dump(mode="json")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/sessions/{session_id}/pause")
+    def pause_session(session_id: str, principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        try:
+            sess = app.state.router.sessions.pause_session(session_id, tenant_id=principal.tenant_id)
+            return sess.model_dump(mode="json")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (RuntimeError, NotImplementedError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/sessions/{session_id}/resume")
+    def resume_session(session_id: str, principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        try:
+            sess = app.state.router.sessions.resume_session(session_id, tenant_id=principal.tenant_id)
+            return sess.model_dump(mode="json")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/sessions/{session_id}/snapshot")
+    def snapshot_session(
+        session_id: str, payload: SnapshotPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        try:
+            snap = app.state.router.sessions.snapshot_session(
+                session_id, tenant_id=principal.tenant_id, name=payload.name
+            )
+            return snap.model_dump(mode="json")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (RuntimeError, NotImplementedError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/sessions/{session_id}/artifacts", status_code=201)
+    def record_artifact(
+        session_id: str, payload: RecordArtifactPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        try:
+            art = app.state.router.sessions.record_artifact(
+                session_id, tenant_id=principal.tenant_id, name=payload.name, remote_path=payload.remote_path
+            )
+            return art.model_dump(mode="json")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (KeyError, RuntimeError, AdapterError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/sessions/{session_id}/close")
+    def close_session(
+        session_id: str, payload: CloseSessionPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        try:
+            sess = app.state.router.sessions.close_session(
+                session_id, tenant_id=principal.tenant_id, archive_workspace=payload.archive_workspace
+            )
+            return sess.model_dump(mode="json")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+    # --- v0.8 Secret Vault, Policy Engine & Egress Governance ---
+
+    @app.post("/v1/secrets", status_code=201)
+    def put_secret(
+        payload: PutSecretPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        meta = app.state.router.vault.put_secret(
+            tenant_id=principal.tenant_id,
+            name=payload.name,
+            value=payload.value,
+            project_id=payload.project_id,
+            workspace_id=payload.workspace_id,
+            ttl_sec=payload.ttl_sec,
+        )
+        return meta.model_dump(mode="json")
+
+    @app.get("/v1/secrets")
+    def list_secrets(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        items = app.state.router.vault.list_secrets(tenant_id=principal.tenant_id)
+        return {"secrets": [m.model_dump(mode="json") for m in items]}
+
+    @app.post("/v1/secrets/{secret_id}/revoke")
+    def revoke_secret(
+        secret_id: str, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        ok = app.state.router.vault.revoke_secret(tenant_id=principal.tenant_id, secret_id=secret_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Secret not found")
+        return {"secret_id": secret_id, "revoked": True}
+
+    @app.post("/v1/policy/evaluate")
+    def evaluate_policy(
+        req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        dec = app.state.router.policy.evaluate(tenant_id=principal.tenant_id, request=req)
+        return dec.model_dump(mode="json")
+
+    @app.post("/v1/policy/egress/check")
+    def check_egress(
+        payload: EgressCheckPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        pol = payload.policy or app.state.router.policy.get_tenant_policy(principal.tenant_id).default_egress
+        dec = evaluate_egress(pol, payload.target_host, payload.target_port)
+        if not dec.allowed:
+            app.state.router.store.log_event(
+                action="egress_blocked",
+                tenant_id=principal.tenant_id,
+                status="denied",
+                details={"host": dec.target_host, "port": dec.target_port, "reason": dec.reason},
+            )
+        return dec.model_dump(mode="json")
+
+    @app.get("/v1/audit/export")
+    def export_audit(
+        limit: int = Query(default=500, ge=1, le=5000),
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> Dict[str, Any]:
+        events = app.state.router.list_audit_events(tenant_id=principal.tenant_id, limit=limit)
+        return {
+            "tenant_id": principal.tenant_id,
+            "count": len(events),
+            "immutable": True,
+            "events": [e.model_dump(mode="json") for e in events],
+        }
+
+    # --- v0.9 FinOps, Cost Reconciliation, Budgets & Data-Driven Routing ---
+
+    @app.get("/v1/finops/dashboard")
+    def finops_dashboard(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        scope_tid = None if principal.role == "admin" else principal.tenant_id
+        return app.state.router.finops.dashboard(tenant_id=scope_tid)
+
+    @app.post("/v1/finops/usage/import")
+    def finops_import_usage(
+        payload: UsageImportPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        return app.state.router.finops.import_provider_usage(
+            adapter_format=payload.adapter_format,
+            payload=payload.payload,
+            record_kind=payload.record_kind,
+            tolerance_usd=payload.tolerance_usd,
+            tolerance_pct=payload.tolerance_pct,
+        )
+
+    @app.get("/v1/finops/discrepancies")
+    def finops_discrepancies(
+        status: Optional[str] = None, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        scope_tid = None if principal.role == "admin" else principal.tenant_id
+        items = app.state.router.finops.list_discrepancies(tenant_id=scope_tid, status=status)
+        return {"count": len(items), "discrepancies": items}
+
+    @app.post("/v1/finops/budgets", status_code=201)
+    def finops_set_budget(
+        payload: SetBudgetPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        rule = app.state.router.finops.set_budget(
+            tenant_id=principal.tenant_id,
+            project_id=payload.project_id,
+            agent_id=payload.agent_id,
+            provider_id=payload.provider_id,
+            daily_limit_usd=payload.daily_limit_usd,
+            monthly_limit_usd=payload.monthly_limit_usd,
+            max_concurrent=payload.max_concurrent,
+            max_duration_sec=payload.max_duration_sec,
+            max_gpu_hours_daily=payload.max_gpu_hours_daily,
+            max_daily_tasks=payload.max_daily_tasks,
+            over_budget_action=payload.over_budget_action,
+        )
+        return rule.model_dump(mode="json")
+
+    @app.post("/v1/finops/budgets/check")
+    def finops_check_budget(
+        payload: BudgetCheckPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        res = app.state.router.finops.check_budget(
+            tenant_id=principal.tenant_id,
+            estimated_cost_usd=payload.estimated_cost_usd,
+            project_id=payload.project_id,
+            agent_id=payload.agent_id,
+            provider_id=payload.provider_id,
+            duration_sec=payload.duration_sec,
+        )
+        return res.model_dump(mode="json")
+
+    @app.get("/v1/finops/routing-report")
+    def finops_routing_report(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        return app.state.router.finops.routing_optimization_report()
+
+    # --- Admin View Endpoints (Global Operational State & Key Lifecycle) ---
+
+    @app.get("/v1/slo")
+    def get_slo(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        return slo_snapshot(app.state.router)
+
+    @app.get("/v1/admin/doctor")
+    def admin_doctor(admin: AuthPrincipal = Depends(require_admin)) -> Dict[str, Any]:
+        return run_doctor(app.state.router)
+
+    @app.get("/v1/admin/metrics")
+    def admin_metrics(admin: AuthPrincipal = Depends(require_admin)) -> Dict[str, Any]:
+        return app.state.router.metrics(tenant_id=None)
+
+    @app.get("/v1/admin/providers")
+    def admin_providers(admin: AuthPrincipal = Depends(require_admin)) -> Dict[str, Any]:
+        return {"providers": app.state.router.registry.snapshot_status()}
+
+    @app.get("/v1/admin/cost")
+    def admin_cost(admin: AuthPrincipal = Depends(require_admin)) -> Dict[str, Any]:
+        return app.state.router.store.cost_summary(tenant_id=None)
+
+    @app.get("/v1/admin/keys")
+    def admin_list_keys(admin: AuthPrincipal = Depends(require_admin)) -> Dict[str, Any]:
+        return {"keys": app.state.key_manager.list_keys()}
+
+    @app.post("/v1/admin/keys", status_code=201)
+    def admin_create_key(
+        payload: CreateKeyPayload, admin: AuthPrincipal = Depends(require_admin)
+    ) -> Dict[str, Any]:
+        raw_key, rec = app.state.key_manager.create_key(
+            tenant_id=payload.tenant_id, role=payload.role, ttl_sec=payload.ttl_sec
+        )
+        return {"api_key": raw_key, "key_id": rec.key_id, "tenant_id": rec.tenant_id, "role": rec.role}
+
+    @app.post("/v1/admin/keys/{key_id}/rotate")
+    def admin_rotate_key(
+        key_id: str, payload: RotateKeyPayload, admin: AuthPrincipal = Depends(require_admin)
+    ) -> Dict[str, Any]:
+        try:
+            raw_key, rec = app.state.key_manager.rotate_key(key_id, grace_period_sec=payload.grace_period_sec)
+            return {
+                "api_key": raw_key,
+                "key_id": rec.key_id,
+                "rotated_from": key_id,
+                "grace_period_sec": payload.grace_period_sec,
+            }
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/v1/admin/keys/{key_id}/disable")
+    def admin_disable_key(key_id: str, admin: AuthPrincipal = Depends(require_admin)) -> Dict[str, Any]:
+        ok = app.state.key_manager.disable_key(key_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Key not found")
+        return {"key_id": key_id, "enabled": False}
+
+    return app
+
+
+app = create_app()

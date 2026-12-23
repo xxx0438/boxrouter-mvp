@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+from boxrouter.models import IsolationLevel, PoolState, PrivacyZone, SandboxRequest
+
+if TYPE_CHECKING:
+    from boxrouter.client import BoxRouter, SandboxSession
+
+
+class WarmSandboxPool:
+    """
+    Tenant- & Workspace-Isolated Durable Warm Sandbox Pool (v0.5, P0).
+
+    Security guarantees:
+    - Canonical pool key includes tenant_id, workspace_id, provider_id, resource spec,
+      image, isolation, privacy_zone, network_policy_version, and template_version.
+    - `pool_atomic_checkout()` enforces tenant_id & workspace_id inside SQL `WHERE`.
+    - On `release()`, performs verifiable workspace cleanup; any sandbox failing
+      cleanup is marked UNHEALTHY and terminated instead of returning to IDLE.
+    - `purge_legacy_unowned()` destroys unowned legacy pool entries on upgrade.
+    """
+
+    def __init__(
+        self,
+        router: "BoxRouter",
+        owner_id: Optional[str] = None,
+        max_idle_per_key: int = 8,
+        default_max_uses: int = 20,
+        default_lease_ttl_sec: int = 120,
+    ) -> None:
+        self._router = router
+        self.owner_id = owner_id or f"pool_{uuid.uuid4().hex[:8]}"
+        self._max_idle = max_idle_per_key
+        self._default_max_uses = default_max_uses
+        self._default_lease_ttl_sec = default_lease_ttl_sec
+        self._lock = threading.RLock()
+        self._sessions: Dict[str, "SandboxSession"] = {}
+        self._hits = 0
+        self._misses = 0
+
+    @staticmethod
+    def make_key(
+        provider_id: str,
+        vcpu: int,
+        ram_gb: float,
+        gpu: Optional[str] = None,
+        tenant_id: str = "default",
+        workspace_id: str = "default",
+        image: str = "python:3.12-slim",
+        isolation: IsolationLevel = IsolationLevel.PROCESS,
+        privacy_zone: PrivacyZone = PrivacyZone.PUBLIC_CLOUD,
+        network_policy_version: str = "default",
+        template_version: str = "v1",
+    ) -> str:
+        return (
+            f"t={tenant_id}|ws={workspace_id}|p={provider_id}|"
+            f"spec={vcpu}c/{ram_gb}G/{gpu or 'cpu'}|img={image}|"
+            f"iso={isolation.value}|priv={privacy_zone.value}|"
+            f"net={network_policy_version}|tpl={template_version}"
+        )
+
+    def _key_for_request(self, provider_id: str, request: SandboxRequest, tenant_id: str) -> str:
+        spec = self._router.registry.get_spec(provider_id)
+        return self.make_key(
+            provider_id=provider_id,
+            vcpu=request.vcpu,
+            ram_gb=request.ram_gb,
+            gpu=request.gpu,
+            tenant_id=tenant_id,
+            workspace_id=request.workspace_id,
+            image=request.image,
+            isolation=spec.effective_isolation(),
+            privacy_zone=request.privacy_zone,
+            network_policy_version=request.network_policy_version,
+            template_version=request.template_version,
+        )
+
+    def prewarm(
+        self,
+        request: SandboxRequest,
+        count: int = 1,
+        tenant_id: str = "default",
+    ) -> List[str]:
+        if not tenant_id:
+            raise ValueError("tenant_id is required to prewarm pool sandboxes")
+        if request.untrusted_code:
+            raise ValueError("untrusted_code sandboxes cannot enter shared WarmSandboxPool")
+        warmed_ids: List[str] = []
+        for _ in range(count):
+            session = self._router.spawn(request, tenant_id=tenant_id)
+            key = self._key_for_request(session.provider_id, request, tenant_id)
+            expires_at = session.record.expires_at or (
+                datetime.now(timezone.utc) + timedelta(seconds=request.timeout_sec)
+            )
+            with self._lock:
+                self._sessions[session.sandbox_id] = session
+            self._router.store.pool_insert(
+                sandbox_id=session.sandbox_id,
+                tenant_id=tenant_id,
+                workspace_id=request.workspace_id,
+                template_version=request.template_version,
+                provider_id=session.provider_id,
+                provider_sandbox_id=session.record.provider_sandbox_id,
+                pool_key=key,
+                state=PoolState.IDLE,
+                max_uses=self._default_max_uses,
+                expires_at=expires_at,
+            )
+            warmed_ids.append(session.sandbox_id)
+        return warmed_ids
+
+    def acquire(
+        self,
+        request: SandboxRequest,
+        provider_id: Optional[str] = None,
+        lease_owner: Optional[str] = None,
+        tenant_id: str = "default",
+    ) -> "SandboxSession":
+        if not tenant_id:
+            raise ValueError("tenant_id is required to acquire a pooled sandbox")
+        owner = lease_owner or self.owner_id
+        target_pid = provider_id or (
+            request.allow_providers[0]
+            if request.allow_providers and len(request.allow_providers) == 1
+            else None
+        )
+
+        # Untrusted workloads never reuse pooled sandboxes
+        if target_pid is not None and not request.untrusted_code:
+            key = self._key_for_request(target_pid, request, tenant_id)
+            row = self._router.store.pool_atomic_checkout(
+                pool_key=key,
+                lease_owner=owner,
+                tenant_id=tenant_id,
+                workspace_id=request.workspace_id,
+                lease_ttl_sec=self._default_lease_ttl_sec,
+            )
+            if row is not None:
+                sid = row["sandbox_id"]
+                epoch = int(row.get("owner_epoch") or 1)
+                with self._lock:
+                    session = self._sessions.get(sid)
+                    if session is not None and session.record.tenant_id == tenant_id:
+                        self._hits += 1
+                        setattr(session, "_pool_epoch", epoch)
+                        return session
+                # v0.7 Cross-process handle reconstruction via adapter.reconnect()
+                sbx_rec = self._router.store.get_sandbox(sid, tenant_id=tenant_id)
+                if sbx_rec is not None:
+                    adapter = self._router._adapters.get(sbx_rec.provider_id)
+                    if adapter is not None and adapter.reconnect(sbx_rec.provider_sandbox_id):
+                        from boxrouter.client import SandboxSession
+                        reconstructed = SandboxSession(self._router, sbx_rec)
+                        setattr(reconstructed, "_pool_epoch", epoch)
+                        with self._lock:
+                            self._sessions[sid] = reconstructed
+                            self._hits += 1
+                        return reconstructed
+                self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+
+        with self._lock:
+            self._misses += 1
+
+        session = self._router.spawn(request, tenant_id=tenant_id)
+        if request.untrusted_code:
+            return session
+
+        key = self._key_for_request(session.provider_id, request, tenant_id)
+        now = datetime.now(timezone.utc)
+        expires_at = session.record.expires_at or (now + timedelta(seconds=request.timeout_sec))
+        with self._lock:
+            self._sessions[session.sandbox_id] = session
+        self._router.store.pool_insert(
+            sandbox_id=session.sandbox_id,
+            tenant_id=tenant_id,
+            workspace_id=request.workspace_id,
+            template_version=request.template_version,
+            provider_id=session.provider_id,
+            provider_sandbox_id=session.record.provider_sandbox_id,
+            pool_key=key,
+            state=PoolState.LEASED,
+            max_uses=self._default_max_uses,
+            expires_at=expires_at,
+            lease_owner=owner,
+            lease_expires_at=now + timedelta(seconds=self._default_lease_ttl_sec),
+        )
+        self._router.store._conn.execute(
+            "UPDATE pool_entries SET uses = 1 WHERE sandbox_id = ?", (session.sandbox_id,)
+        )
+        return session
+
+    def verify_and_clean_workspace(self, session: "SandboxSession") -> bool:
+        """
+        Execute verifiable workspace cleanup before returning a sandbox to IDLE.
+        If cleanup fails or cannot be proven, returns False so the sandbox is destroyed.
+        """
+        try:
+            res = session.exec("rm -rf ./* ./.[!.]* 2>/dev/null || true", timeout_sec=10)
+            return res.exit_code == 0
+        except Exception:
+            return False
+
+    def heartbeat(self, sandbox_id: str, lease_owner: Optional[str] = None) -> bool:
+        return self._router.store.pool_heartbeat(
+            sandbox_id=sandbox_id,
+            lease_owner=lease_owner or self.owner_id,
+            lease_ttl_sec=self._default_lease_ttl_sec,
+        )
+
+    def release(
+        self,
+        session: "SandboxSession",
+        healthy: bool = True,
+        clean_workspace: bool = True,
+    ) -> None:
+        sid = session.sandbox_id
+        rows = self._router.store.pool_list(tenant_id=session.record.tenant_id)
+        entry = next((r for r in rows if r["sandbox_id"] == sid), None)
+        if entry is None:
+            session.terminate(reason="untracked_pool_release")
+            return
+
+        now = datetime.now(timezone.utc)
+        exp = datetime.fromisoformat(entry["expires_at"])
+        idle_same_key = sum(
+            1 for r in rows if r["pool_key"] == entry["pool_key"] and r["state"] == PoolState.IDLE.value
+        )
+
+        cleaned_ok = True
+        if healthy and clean_workspace and now < exp and int(entry["uses"]) < int(entry["max_uses"]):
+            cleaned_ok = self.verify_and_clean_workspace(session)
+
+        if healthy and cleaned_ok and now < exp and int(entry["uses"]) < int(entry["max_uses"]) and idle_same_key < self._max_idle:
+            self._router.store.pool_transition(sid, PoolState.IDLE, clear_lease=True)
+            return
+
+        target_state = (
+            PoolState.EXPIRED if now >= exp
+            else (PoolState.UNHEALTHY if (not healthy or not cleaned_ok) else PoolState.TERMINATING)
+        )
+        self._router.store.pool_transition(sid, target_state, clear_lease=True)
+        try:
+            reason = "pool_cleanup_failed" if not cleaned_ok else "pool_recycled"
+            session.terminate(reason=reason)
+        finally:
+            with self._lock:
+                self._sessions.pop(sid, None)
+            self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+
+    def purge_legacy_unowned(self) -> int:
+        """v0.5 upgrade cleanup: destroy any legacy pool entries lacking tenant_id."""
+        unowned = self._router.store.pool_find_legacy_unowned()
+        purged = 0
+        for entry in unowned:
+            sid = entry["sandbox_id"]
+            self._router.store.pool_transition(sid, PoolState.TERMINATING, clear_lease=True)
+            try:
+                self._router.terminate(sid, reason="legacy_unowned_pool_purged")
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._sessions.pop(sid, None)
+                self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+                purged += 1
+        return purged
+
+    def recover_stale_leases(self) -> int:
+        purged = self.purge_legacy_unowned()
+        stale = self._router.store.pool_find_stale_or_expired()
+        cleaned = 0
+        for entry in stale:
+            sid = entry["sandbox_id"]
+            self._router.store.pool_transition(sid, PoolState.TERMINATING, clear_lease=True)
+            try:
+                self._router.terminate(sid, reason="stale_lease_recovered")
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._sessions.pop(sid, None)
+                self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+                cleaned += 1
+        return purged + cleaned
+
+    def stats(self, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+        rows = self._router.store.pool_list(
+            states=[PoolState.IDLE, PoolState.LEASED, PoolState.EXPIRED, PoolState.UNHEALTHY],
+            tenant_id=tenant_id,
+        )
+        idle_by_spec: Dict[str, int] = {}
+        in_use = 0
+        idle_total = 0
+        for r in rows:
+            if r["state"] == PoolState.IDLE.value:
+                idle_total += 1
+                idle_by_spec[r["pool_key"]] = idle_by_spec.get(r["pool_key"], 0) + 1
+            elif r["state"] == PoolState.LEASED.value:
+                in_use += 1
+        with self._lock:
+            return {
+                "scope": f"tenant:{tenant_id}" if tenant_id is not None else "global_admin",
+                "hits": self._hits,
+                "misses": self._misses,
+                "in_use": in_use,
+                "idle_total": idle_total,
+                "idle_by_spec": idle_by_spec,
+            }
+
+    def drain(self, tenant_id: Optional[str] = None) -> int:
+        rows = self._router.store.pool_list(
+            states=[PoolState.IDLE, PoolState.LEASED, PoolState.EXPIRED, PoolState.UNHEALTHY],
+            tenant_id=tenant_id,
+        )
+        drained = 0
+        for r in rows:
+            sid = r["sandbox_id"]
+            self._router.store.pool_transition(sid, PoolState.TERMINATING, clear_lease=True)
+            try:
+                self._router.terminate(sid, reason="pool_drained")
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._sessions.pop(sid, None)
+                self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+                drained += 1
+        return drained

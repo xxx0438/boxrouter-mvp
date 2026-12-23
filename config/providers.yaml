@@ -1,0 +1,312 @@
+# BoxRouter Declarative Provider Spec & Pricing Catalog (v0.6)
+# Truthful capability declarations: snapshot_support distinguishes
+# 'native', 'boxrouter_managed', and 'none'. Unverified cloud snapshots are marked false.
+
+providers:
+  - id: local_process
+    maturity_tier: ga
+    name: "Local Isolated Workspace (Process Only)"
+    adapter: local
+    tier: self_hosted
+    enabled: true
+    simulation: false
+    priority: 100
+    os: linux
+    isolation: process
+    region: local
+    hardware:
+      max_vcpu: 4
+      max_ram_gb: 8
+      gpu_types: []
+      cold_start_ms: 45
+    capabilities:
+      supports_pause_resume: false
+      supports_batch_jobs: false
+      supports_native_ttl: false
+      supports_gpu: false
+      supports_snapshot: true
+      snapshot_support: boxrouter_managed
+      supports_public_ports: false
+      supports_warm_reuse: true
+      supports_untrusted_code: false
+      supports_egress_policy: false
+    limits:
+      max_concurrent: 4
+      max_duration_sec: 3600
+    pricing:
+      vcpu_hour_usd: 0.0
+      ram_gb_hour_usd: 0.0
+      gpu_hour_usd: 0.0
+      per_invocation_usd: 0.0
+      min_billable_sec: 1
+      pause_ram_gb_hour_usd: 0.0
+      batch_discount_multiplier: 1.0
+      billing_unit_sec: 1
+      volume_tiers: []
+    free_tier:
+      kind: unlimited_local
+      remaining_usd: 0.0
+      max_free_concurrent: 4
+    privacy_zones: ["local_only", "private_vpc", "public_cloud"]
+    sla_uptime: 0.999
+
+  - id: docker_local
+    maturity_tier: ga
+    name: "Self-Hosted Docker Pool"
+    adapter: docker
+    tier: self_hosted
+    enabled: true
+    simulation: false
+    priority: 95
+    os: linux
+    isolation: container
+    region: local
+    hardware:
+      max_vcpu: 8
+      max_ram_gb: 16
+      gpu_types: []
+      cold_start_ms: 320
+    capabilities:
+      supports_pause_resume: true
+      supports_batch_jobs: false
+      supports_native_ttl: false
+      supports_gpu: false
+      supports_snapshot: true
+      snapshot_support: native
+      supports_public_ports: true
+      supports_warm_reuse: true
+      supports_untrusted_code: false
+      supports_egress_policy: false
+    limits:
+      max_concurrent: 8
+      max_duration_sec: 14400
+    pricing:
+      vcpu_hour_usd: 0.0
+      ram_gb_hour_usd: 0.0
+      gpu_hour_usd: 0.0
+      per_invocation_usd: 0.0
+      min_billable_sec: 1
+      pause_ram_gb_hour_usd: 0.0
+      batch_discount_multiplier: 1.0
+      billing_unit_sec: 1
+      volume_tiers: []
+    free_tier:
+      kind: unlimited_local
+      remaining_usd: 0.0
+      max_free_concurrent: 8
+    privacy_zones: ["local_only", "private_vpc", "public_cloud"]
+    sla_uptime: 0.995
+
+  - id: edge_dgx_spark
+    maturity_tier: experimental
+    name: "Self-Hosted Edge Node (DGX Spark / CUDA)"
+    adapter: edge_daemon
+    tier: self_hosted
+    enabled: false
+    simulation: false
+    priority: 90
+    endpoint: "${BOXROUTER_EDGE_ENDPOINT}"
+    api_key_env: "BOXROUTER_EDGE_TOKEN"
+    os: linux
+    isolation: container
+    region: local-lan
+    hardware:
+      max_vcpu: 20
+      max_ram_gb: 128
+      gpu_types: ["GB10", "CUDA"]
+      cold_start_ms: 280
+    capabilities:
+      supports_pause_resume: true
+      supports_batch_jobs: false
+      supports_native_ttl: true
+      supports_gpu: true
+      supports_snapshot: false
+      snapshot_support: none
+      supports_public_ports: true
+      supports_warm_reuse: true
+      supports_untrusted_code: false
+      supports_egress_policy: false
+    limits:
+      max_concurrent: 6
+      max_duration_sec: 28800
+    pricing:
+      vcpu_hour_usd: 0.0
+      ram_gb_hour_usd: 0.0
+      gpu_hour_usd: 0.0
+      per_invocation_usd: 0.0
+      min_billable_sec: 1
+      pause_ram_gb_hour_usd: 0.0
+      batch_discount_multiplier: 1.0
+      billing_unit_sec: 1
+      volume_tiers: []
+    free_tier:
+      kind: unlimited_local
+      remaining_usd: 0.0
+      max_free_concurrent: 6
+    privacy_zones: ["local_only", "private_vpc", "public_cloud"]
+    sla_uptime: 0.99
+
+  - id: e2b
+    maturity_tier: preview
+    name: "E2B Cloud MicroVMs"
+    adapter: e2b
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 70
+    endpoint: "https://api.e2b.dev"
+    api_key_env: "E2B_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us-east
+    hardware:
+      max_vcpu: 8
+      max_ram_gb: 8
+      gpu_types: []
+      cold_start_ms: 150
+    capabilities:
+      supports_pause_resume: true
+      supports_batch_jobs: false
+      supports_native_ttl: true
+      supports_gpu: false
+      supports_snapshot: false
+      snapshot_support: none
+      supports_public_ports: true
+      supports_warm_reuse: true
+      supports_untrusted_code: true
+      supports_egress_policy: true
+    limits:
+      max_concurrent: 20
+      max_duration_sec: 3600
+    pricing:
+      vcpu_hour_usd: 0.0504
+      ram_gb_hour_usd: 0.0162
+      gpu_hour_usd: 0.0
+      per_invocation_usd: 0.0015
+      min_billable_sec: 30
+      pause_ram_gb_hour_usd: 0.0025
+      batch_discount_multiplier: 1.0
+      billing_unit_sec: 1
+      volume_tiers:
+        - min_calls: 0
+          discount_multiplier: 1.0
+        - min_calls: 50
+          discount_multiplier: 0.88
+        - min_calls: 200
+          discount_multiplier: 0.78
+    free_tier:
+      kind: one_time_credit
+      remaining_usd: 100.0
+      max_free_concurrent: 5
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.999
+
+  - id: daytona
+    maturity_tier: preview
+    name: "Daytona Agent Sandboxes"
+    adapter: daytona
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 65
+    endpoint: "https://app.daytona.io/api"
+    api_key_env: "DAYTONA_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us-east
+    hardware:
+      max_vcpu: 8
+      max_ram_gb: 16
+      gpu_types: []
+      cold_start_ms: 190
+    capabilities:
+      supports_pause_resume: true
+      supports_batch_jobs: true
+      supports_native_ttl: true
+      supports_gpu: false
+      supports_snapshot: false
+      snapshot_support: none
+      supports_public_ports: true
+      supports_warm_reuse: true
+      supports_untrusted_code: true
+      supports_egress_policy: true
+    limits:
+      max_concurrent: 25
+      max_duration_sec: 14400
+    pricing:
+      vcpu_hour_usd: 0.042
+      ram_gb_hour_usd: 0.014
+      gpu_hour_usd: 0.0
+      per_invocation_usd: 0.0005
+      min_billable_sec: 15
+      pause_ram_gb_hour_usd: 0.0018
+      batch_discount_multiplier: 0.85
+      billing_unit_sec: 1
+      volume_tiers:
+        - min_calls: 0
+          discount_multiplier: 1.0
+        - min_calls: 30
+          discount_multiplier: 0.85
+        - min_calls: 150
+          discount_multiplier: 0.72
+    free_tier:
+      kind: one_time_credit
+      remaining_usd: 200.0
+      max_free_concurrent: 5
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.998
+
+  - id: modal
+    maturity_tier: experimental
+    name: "Modal Serverless Compute"
+    adapter: modal
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 60
+    endpoint: "https://api.modal.com"
+    api_key_env: "MODAL_TOKEN_ID"
+    os: linux
+    isolation: gvisor
+    region: us-west
+    hardware:
+      max_vcpu: 16
+      max_ram_gb: 64
+      gpu_types: ["T4", "L4", "A10G", "A100", "H100"]
+      cold_start_ms: 420
+    capabilities:
+      supports_pause_resume: false
+      supports_batch_jobs: true
+      supports_native_ttl: true
+      supports_gpu: true
+      supports_snapshot: false
+      snapshot_support: none
+      supports_public_ports: true
+      supports_warm_reuse: true
+      supports_untrusted_code: true
+      supports_egress_policy: true
+    limits:
+      max_concurrent: 50
+      max_duration_sec: 86400
+    pricing:
+      vcpu_hour_usd: 0.0472
+      ram_gb_hour_usd: 0.0080
+      gpu_hour_usd: 1.10
+      per_invocation_usd: 0.0001
+      min_billable_sec: 1
+      pause_ram_gb_hour_usd: 0.0080
+      batch_discount_multiplier: 0.80
+      billing_unit_sec: 1
+      volume_tiers:
+        - min_calls: 0
+          discount_multiplier: 1.0
+        - min_calls: 100
+          discount_multiplier: 0.90
+        - min_calls: 500
+          discount_multiplier: 0.80
+    free_tier:
+      kind: monthly_credit
+      remaining_usd: 30.0
+      max_free_concurrent: 10
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.9995

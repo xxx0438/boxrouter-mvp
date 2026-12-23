@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: boxrouter-config
+data:
+  BOXROUTER_HOST: "0.0.0.0"
+  BOXROUTER_PORT: "8080"
+  BOXROUTER_WORKERS: "8"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: boxrouter-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: boxrouter-api
+  template:
+    metadata:
+      labels:
+        app: boxrouter-api
+    spec:
+      containers:
+        - name: api
+          image: boxrouter:1.0.0
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: boxrouter-config
+          env:
+            - name: BOXROUTER_ROLE
+              value: "api"
+            - name: BOXROUTER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: boxrouter-secrets
+                  key: database-url
+            - name: BOXROUTER_VAULT_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: boxrouter-secrets
+                  key: vault-master-key
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: boxrouter-api
+spec:
+  selector:
+    app: boxrouter-api
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: boxrouter-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: boxrouter-worker
+  template:
+    metadata:
+      labels:
+        app: boxrouter-worker
+    spec:
+      containers:
+        - name: worker
+          image: boxrouter:1.0.0
+          envFrom:
+            - configMapRef:
+                name: boxrouter-config
+          env:
+            - name: BOXROUTER_ROLE
+              value: "worker"
+            - name: BOXROUTER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: boxrouter-secrets
+                  key: database-url
+            - name: BOXROUTER_VAULT_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: boxrouter-secrets
+                  key: vault-master-key

@@ -790,13 +790,13 @@ def create_app(
         return res.model_dump(mode="json")
 
     @app.get("/v1/finops/routing-report")
-    def finops_routing_report(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+    def finops_routing_report(principal: AuthPrincipal = Depends(require_admin)) -> Dict[str, Any]:
         return app.state.router.finops.routing_optimization_report()
 
     # --- Admin View Endpoints (Global Operational State & Key Lifecycle) ---
 
     @app.get("/v1/slo")
-    def get_slo(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+    def get_slo(principal: AuthPrincipal = Depends(require_admin)) -> Dict[str, Any]:
         return slo_snapshot(app.state.router)
 
     @app.get("/v1/admin/doctor")

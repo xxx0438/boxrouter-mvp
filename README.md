@@ -48,3 +48,10 @@ simulation is explicitly enabled (`--simulate-cloud` / `allow_simulated_cloud=Tr
 - **Standard Deployment Packaging**: Production multi-role `Dockerfile` (`api` / `worker` / `all-in-one`), `docker-compose.yml` (PostgreSQL 16 + API + Worker), Kubernetes manifest (`deploy/k8s/boxrouter.yaml`), and `docs/PRODUCTION_RUNBOOK_v1.0.md`.
 - **Pre-Flight Diagnostic CLI**: `boxrouter doctor`, `boxrouter check-config`, and `boxrouter check-credentials`.
 - **Provider Maturity Tiering & Unified Adapter Contract Tests**: Explicit `ga` / `preview` / `experimental` tiers in `config/providers.yaml` and unified contract test suite covering spawn/exec/file/batch/snapshot/error classification.
+
+## Access control and MCP notes
+
+- `GET /v1/slo` and `GET /v1/finops/routing-report` return global operational data and require an admin API key (tenant keys receive 403).
+- The stdio MCP server (`boxrouter mcp`) authenticates against `BOXROUTER_API_KEYS`. When keys are configured, or when `BOXROUTER_ENV=production`, `tools/list` and `tools/call` are rejected until the client sends the key in `initialize` (`params.apiKey` or `params._meta.boxrouterApiKey`), or on an individual request via `params._meta.boxrouterApiKey`. In production the MCP server refuses to start if no API keys are configured. With no keys outside production it stays usable for local work.
+- The MCP server no longer enables cloud simulation by default. Simulation is opt-in with `BOXROUTER_SIMULATE_CLOUD=1` outside production and is never enabled in production.
+- CI (`.github/workflows/ci.yml`) installs the package and runs the test suite on Python 3.11, 3.12 and 3.13.

@@ -282,7 +282,7 @@ class TestV09FinOpsAndRouting(unittest.TestCase):
             self.assertEqual(d_beta["cost_totals"]["record_count"], 0)
 
             # Routing optimization report reflects observed telemetry
-            rep = client.get("/v1/finops/routing-report", headers=h_alpha).json()
+            rep = client.get("/v1/finops/routing-report", headers={"X-API-Key": "k-admin"}).json()
             self.assertEqual(rep["data_source"], "observed_runtime_telemetry")
             self.assertTrue(len(rep["by_task_type"]) >= 1)
 

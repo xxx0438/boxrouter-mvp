@@ -96,7 +96,7 @@ class TestV10AdapterContractAndRelease(unittest.TestCase):
         self.assertIn("/v1/slo", schema["paths"])
 
         with TestClient(app) as client:
-            r = client.get("/v1/slo", headers={"X-API-Key": "k-user", "X-Request-Id": "req_trace_123"})
+            r = client.get("/v1/slo", headers={"X-API-Key": "k-admin", "X-Request-Id": "req_trace_123"})
             self.assertEqual(r.status_code, 200)
             self.assertEqual(r.headers.get("X-Request-Id"), "req_trace_123")
             self.assertEqual(r.headers.get("X-BoxRouter-Version"), "1.0.0")

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hmac
 import json
+import os
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from boxrouter.client import BoxRouter
 from boxrouter.models import (
@@ -74,8 +76,52 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
 class BoxRouterMCPServer:
     """Minimal zero-dependency JSON-RPC 2.0 MCP server (stdio) for coding agents."""
 
-    def __init__(self, router: BoxRouter) -> None:
+    def __init__(
+        self,
+        router: BoxRouter,
+        api_keys: Optional[Dict[str, str]] = None,
+        require_auth: Optional[bool] = None,
+    ) -> None:
+        """
+        api_keys maps raw API key -> tenant spec (same format as the HTTP API).
+        When require_auth is true, tools/list and tools/call are rejected until the
+        client authenticates. Authentication happens in initialize via params.apiKey
+        (or params._meta.boxrouterApiKey), or per request via params._meta.boxrouterApiKey.
+        When require_auth is None, auth is required if any API keys are configured or
+        BOXROUTER_ENV is production.
+        """
         self.router = router
+        self.api_keys = dict(api_keys or {})
+        if require_auth is None:
+            require_auth = bool(self.api_keys) or is_production_env()
+        self.require_auth = require_auth
+        self._authenticated = not self.require_auth
+        self.principal_tenant: Optional[str] = None
+
+    def _match_key(self, presented: Any) -> Optional[str]:
+        if not isinstance(presented, str) or not presented:
+            return None
+        matched: Optional[str] = None
+        for key, spec in self.api_keys.items():
+            if hmac.compare_digest(key.encode("utf-8"), presented.encode("utf-8")):
+                matched = spec
+        return matched
+
+    @staticmethod
+    def _presented_key(params: Dict[str, Any]) -> Any:
+        if "apiKey" in params:
+            return params.get("apiKey")
+        meta = params.get("_meta")
+        if isinstance(meta, dict):
+            return meta.get("boxrouterApiKey")
+        return None
+
+    def _auth_error(self, req_id: Any) -> Dict[str, Any]:
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32001, "message": "Unauthorized: valid BoxRouter API key required"},
+        }
 
     def handle_request(self, message: Dict[str, Any]) -> Dict[str, Any]:
         req_id = message.get("id")
@@ -83,6 +129,13 @@ class BoxRouterMCPServer:
         params = message.get("params") or {}
 
         if method == "initialize":
+            if self.require_auth:
+                spec = self._match_key(self._presented_key(params if isinstance(params, dict) else {}))
+                if spec is None:
+                    self._authenticated = False
+                    return self._auth_error(req_id)
+                self._authenticated = True
+                self.principal_tenant = spec
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -92,6 +145,11 @@ class BoxRouterMCPServer:
                     "capabilities": {"tools": {}},
                 },
             }
+
+        if method in ("tools/list", "tools/call") and self.require_auth and not self._authenticated:
+            per_request = self._presented_key(params if isinstance(params, dict) else {})
+            if self._match_key(per_request) is None:
+                return self._auth_error(req_id)
 
         if method == "tools/list":
             return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS_SCHEMA}}
@@ -177,15 +235,52 @@ class BoxRouterMCPServer:
         raise ValueError(f"Unknown tool: {name}")
 
 
+def is_production_env() -> bool:
+    from boxrouter.vault import is_production_env as _is_prod
+
+    return _is_prod()
+
+
+def resolve_mcp_simulation() -> bool:
+    """Cloud simulation is opt-in (BOXROUTER_SIMULATE_CLOUD=1) and never enabled in production."""
+    if is_production_env():
+        return False
+    return os.environ.get("BOXROUTER_SIMULATE_CLOUD", "0") == "1"
+
+
+def load_mcp_api_keys() -> Dict[str, str]:
+    from boxrouter.server import _parse_api_keys_env
+
+    return _parse_api_keys_env()
+
+
 def run_stdio_server() -> None:
-    router = BoxRouter(allow_simulated_cloud=True, enable_ttl_reaper=False)
-    server = BoxRouterMCPServer(router)
+    api_keys = load_mcp_api_keys()
+    if is_production_env() and not api_keys:
+        sys.stderr.write(
+            "boxrouter mcp: BOXROUTER_API_KEYS must configure at least one API key when "
+            "BOXROUTER_ENV=production; refusing to start an unauthenticated MCP server.\n"
+        )
+        raise SystemExit(2)
+    router = BoxRouter(allow_simulated_cloud=resolve_mcp_simulation(), enable_ttl_reaper=False)
+    server = BoxRouterMCPServer(router, api_keys=api_keys)
     try:
         for line in sys.stdin:
             line = line.strip()
             if not line:
                 continue
-            msg = json.loads(line)
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+                continue
+            if not isinstance(msg, dict):
+                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+                continue
             if "id" not in msg:
                 continue
             resp = server.handle_request(msg)

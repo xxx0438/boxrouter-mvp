@@ -383,6 +383,8 @@ def create_app(
             raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
         except BudgetExceededError as exc:
             raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
+        except NoEligibleProviderError as exc:
+            raise HTTPException(status_code=503, detail=redact_text(str(exc), max_len=300)) from exc
 
     @app.get("/v1/jobs/{job_id}")
     def get_job(job_id: str, principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
@@ -486,7 +488,12 @@ def create_app(
         except PolicyViolationError as exc:
             raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
         except AdapterError as exc:
-            raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
+            raw_secrets, redaction_unavailable = app.state.router._get_sandbox_redaction_state(sandbox_id)
+            if redaction_unavailable:
+                detail = "[REDACTED_ERROR: vault redaction key unavailable after master key rotation]"
+            else:
+                detail = redact_text(str(exc), max_len=300, extra_secrets=raw_secrets)
+            raise HTTPException(status_code=400, detail=detail) from exc
 
     @app.post("/v1/sandboxes/{sandbox_id}/files")
     def upload_file(

@@ -16,6 +16,7 @@ from boxrouter.models import (
     IsolationLevel,
     JobRecord,
     JobStatus,
+    NoEligibleProviderError,
     SandboxRequest,
     TaskRecord,
     TaskStatus,
@@ -123,13 +124,27 @@ class DurableScheduler:
             group.min_isolation = pol_dec.enforced_min_isolation
 
         plan = self._router.plan_batch(enforced_request, allow_queued_overflow=True)
+        if not plan.shards or sum(s.call_count for s in plan.shards) == 0:
+            raise NoEligibleProviderError(
+                "Batch plan produced 0 executable shards/tasks; no eligible provider satisfies the requested specifications"
+            )
 
-        def _evaluate_plan_budget(cur_req: BatchRequest, cur_plan: Any) -> tuple[Any, List[str]]:
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        job_id = f"job_{uuid.uuid4().hex[:12]}"
+        tid = trace_id or f"tr_{uuid.uuid4().hex[:12]}"
+
+        def _build_tasks_and_reserve(
+            cur_req: BatchRequest, cur_plan: Any
+        ) -> tuple[Any, List[str], List[tuple[Any, ...]]]:
             gmap = {g.group_id: g for g in cur_req.groups}
-            total_tasks = sum(s.call_count for s in cur_plan.shards) or sum(g.count for g in cur_req.groups)
+            cmd_cursors: Dict[str, int] = {g.group_id: 0 for g in cur_req.groups}
+            rows: List[tuple[Any, ...]] = []
+            task_reservations: List[Dict[str, Any]] = []
             per_prov: Dict[str, Dict[str, Any]] = {}
             total_gpu_hours = 0.0
             max_dur = cur_req.deadline_sec or 0
+
             for sh in cur_plan.shards:
                 grp = gmap[sh.group_id]
                 dur = grp.avg_active_sec + grp.avg_idle_sec
@@ -137,47 +152,75 @@ class DurableScheduler:
                     max_dur = dur
                 sh_gpu_hrs = ((dur * sh.call_count) / 3600.0) if sh.assigned_gpu else 0.0
                 total_gpu_hours += sh_gpu_hrs
+                sh_cost = float(max(sh.raw_cost_usd, sh.effective_cost_usd))
                 entry = per_prov.setdefault(
                     sh.provider_id, {"cost": 0.0, "tasks": 0, "gpu_hours": 0.0, "max_dur": 0}
                 )
-                entry["cost"] += float(max(sh.raw_cost_usd, sh.effective_cost_usd))
+                entry["cost"] += sh_cost
                 entry["tasks"] += int(sh.call_count)
                 entry["gpu_hours"] += sh_gpu_hrs
                 entry["max_dur"] = max(int(entry["max_dur"]), dur)
 
-            overall = self._router.finops.check_budget(
+                start = cmd_cursors[sh.group_id]
+                est_per_task = round(sh.effective_cost_usd / max(1, sh.call_count), 6)
+                res_cost_per_task = round(sh_cost / max(1, sh.call_count), 6)
+                res_gpu_per_task = round(sh_gpu_hrs / max(1, sh.call_count), 6)
+                for i in range(sh.call_count):
+                    if grp.commands:
+                        cmd_idx = start + i
+                        cmd = grp.commands[cmd_idx] if cmd_idx < len(grp.commands) else grp.commands[-1]
+                    else:
+                        cmd = f"echo ok_{sh.shard_id}_{i}"
+                    task_id = f"tsk_{uuid.uuid4().hex[:14]}"
+                    rows.append((
+                        task_id,
+                        job_id,
+                        tenant_id,
+                        grp.workspace_id,
+                        grp.template_version,
+                        grp.network_policy_version,
+                        sh.shard_id,
+                        sh.provider_id,
+                        sh.invocation_mode.value,
+                        cmd,
+                        sh.assigned_vcpu,
+                        sh.assigned_ram_gb,
+                        sh.assigned_gpu,
+                        grp.image,
+                        grp.avg_idle_sec,
+                        TaskStatus.QUEUED.value,
+                        cur_req.max_retries,
+                        est_per_task,
+                        now_iso,
+                        now_iso,
+                    ))
+                    task_reservations.append({
+                        "reservation_id": f"bres_tsk_{task_id}",
+                        "provider_id": sh.provider_id,
+                        "cost": res_cost_per_task,
+                        "gpu_hours": res_gpu_per_task,
+                    })
+                cmd_cursors[sh.group_id] = start + sh.call_count
+
+            total_tasks = len(rows)
+            res_ttl = max(3600, int(cur_req.deadline_sec or 0) + 300)
+            b_res, offending, _ = self._router.finops.reserve_job_budget(
                 tenant_id=tenant_id,
-                estimated_cost_usd=max(cur_plan.optimized_raw_cost_usd, cur_plan.optimized_effective_cost_usd),
                 project_id=cur_req.project_id,
                 agent_id=cur_req.agent_id,
-                provider_id=None,
-                duration_sec=max_dur,
-                task_count=total_tasks,
-                gpu_hours=total_gpu_hours,
-                concurrent_increment=1 if total_tasks > 0 else 0,
+                total_cost_usd=max(cur_plan.optimized_raw_cost_usd, cur_plan.optimized_effective_cost_usd),
+                total_tasks=total_tasks,
+                total_gpu_hours=total_gpu_hours,
+                max_duration_sec=max_dur,
+                per_provider=per_prov,
+                task_reservations=task_reservations,
+                job_id=job_id,
+                ttl_sec=res_ttl,
             )
-            offending: List[str] = []
-            first_fail = None if overall.allowed else overall
-            for pid, info in per_prov.items():
-                p_res = self._router.finops.check_budget(
-                    tenant_id=tenant_id,
-                    estimated_cost_usd=info["cost"],
-                    project_id=cur_req.project_id,
-                    agent_id=cur_req.agent_id,
-                    provider_id=pid,
-                    duration_sec=info["max_dur"],
-                    task_count=info["tasks"],
-                    gpu_hours=info["gpu_hours"],
-                    concurrent_increment=1 if info["tasks"] > 0 else 0,
-                )
-                if not p_res.allowed:
-                    offending.append(pid)
-                    if first_fail is None:
-                        first_fail = p_res
-            return (first_fail if first_fail is not None else overall), offending
+            return b_res, offending, rows
 
-        # Enforce FinOps budget honestly before creating durable job tasks
-        budget_res, offending_pids = _evaluate_plan_budget(enforced_request, plan)
+        # Atomically enforce AND reserve FinOps budget before creating durable job tasks
+        budget_res, offending_pids, task_rows = _build_tasks_and_reserve(enforced_request, plan)
         if not budget_res.allowed:
             action = budget_res.action
             resolved = False
@@ -198,10 +241,11 @@ class DurableScheduler:
                 if can_replan:
                     alt_plan = self._router.plan_batch(alt_req, allow_queued_overflow=True)
                     if alt_plan.shards and alt_plan.unallocated_calls == 0:
-                        alt_budget, _ = _evaluate_plan_budget(alt_req, alt_plan)
+                        alt_budget, _, alt_rows = _build_tasks_and_reserve(alt_req, alt_plan)
                         if alt_budget.allowed:
                             enforced_request = alt_req
                             plan = alt_plan
+                            task_rows = alt_rows
                             resolved = True
                             self._router.store.log_event(
                                 action="budget_switched_provider",
@@ -242,10 +286,11 @@ class DurableScheduler:
                 if policy_ok:
                     dg_plan = self._router.plan_batch(dg_req, allow_queued_overflow=True)
                     if dg_plan.shards and dg_plan.unallocated_calls == 0:
-                        dg_budget, _ = _evaluate_plan_budget(dg_req, dg_plan)
+                        dg_budget, _, dg_rows = _build_tasks_and_reserve(dg_req, dg_plan)
                         if dg_budget.allowed:
                             enforced_request = dg_req
                             plan = dg_plan
+                            task_rows = dg_rows
                             resolved = True
                             self._router.store.log_event(
                                 action="budget_downgraded",
@@ -270,56 +315,14 @@ class DurableScheduler:
                     action=action,
                 )
         request = enforced_request
-        now = datetime.now(timezone.utc)
-        now_iso = now.isoformat()
-        job_id = f"job_{uuid.uuid4().hex[:12]}"
-        tid = trace_id or f"tr_{uuid.uuid4().hex[:12]}"
         deadline_at = now + timedelta(seconds=request.deadline_sec) if request.deadline_sec else None
-
-        group_map = {g.group_id: g for g in request.groups}
-        cmd_cursors: Dict[str, int] = {g.group_id: 0 for g in request.groups}
-        task_rows: List[tuple[Any, ...]] = []
-
-        for shard in plan.shards:
-            group = group_map[shard.group_id]
-            start = cmd_cursors[shard.group_id]
-            est_per_task = round(shard.effective_cost_usd / max(1, shard.call_count), 6)
-            for i in range(shard.call_count):
-                if group.commands:
-                    cmd_idx = start + i
-                    cmd = group.commands[cmd_idx] if cmd_idx < len(group.commands) else group.commands[-1]
-                else:
-                    cmd = f"echo ok_{shard.shard_id}_{i}"
-                task_rows.append((
-                    f"tsk_{uuid.uuid4().hex[:14]}",
-                    job_id,
-                    tenant_id,
-                    group.workspace_id,
-                    group.template_version,
-                    group.network_policy_version,
-                    shard.shard_id,
-                    shard.provider_id,
-                    shard.invocation_mode.value,
-                    cmd,
-                    shard.assigned_vcpu,
-                    shard.assigned_ram_gb,
-                    shard.assigned_gpu,
-                    group.image,
-                    group.avg_idle_sec,
-                    TaskStatus.QUEUED.value,
-                    request.max_retries,
-                    est_per_task,
-                    now_iso,
-                    now_iso,
-                ))
-            cmd_cursors[shard.group_id] = start + shard.call_count
 
         job = JobRecord(
             job_id=job_id,
             tenant_id=tenant_id,
             trace_id=tid,
             idempotency_key=request.idempotency_key,
-            status=JobStatus.QUEUED if task_rows else JobStatus.FAILED,
+            status=JobStatus.QUEUED,
             total_tasks=len(task_rows),
             queued_tasks=len(task_rows),
             estimated_cost_usd=plan.optimized_effective_cost_usd,
@@ -328,7 +331,11 @@ class DurableScheduler:
             deadline_at=deadline_at,
             plan=plan,
         )
-        self._router.store.create_job_with_tasks(job, task_rows)
+        try:
+            self._router.store.create_job_with_tasks(job, task_rows)
+        except BaseException:
+            self._router.finops.release_job_budget_reservations(job_id)
+            raise
         self._router.store.log_event(
             action="job_submitted",
             job_id=job_id,
@@ -490,6 +497,20 @@ class DurableScheduler:
             per_task_cost = round(total_batch_cost / max(1, len(tasks)), 6)
 
             for t, res in zip(tasks, results):
+                runtime_sec = max(0.001, res.duration_ms / 1000.0)
+                self._router.finops.record_execution_cost(
+                    tenant_id=t.tenant_id,
+                    provider_id=t.provider_id,
+                    estimated_cost_usd=t.estimated_cost_usd,
+                    runtime_calculated_cost_usd=per_task_cost,
+                    sandbox_id=batch_sbx_id,
+                    job_id=t.job_id,
+                    task_id=t.task_id,
+                    duration_sec=runtime_sec,
+                    vcpu=t.vcpu,
+                    gpu_hours=(runtime_sec / 3600.0) if t.gpu else 0.0,
+                )
+                self._router.finops.release_budget_reservation(f"bres_tsk_{t.task_id}")
                 self._finalize_task(
                     t,
                     batch_sbx_id,
@@ -499,11 +520,12 @@ class DurableScheduler:
                     startup_ms,
                     res.duration_ms,
                     per_task_cost,
-                    max(0.001, res.duration_ms / 1000.0),
+                    runtime_sec,
                 )
         except Exception as exc:
             err_str = str(exc)
             for t in tasks:
+                self._router.finops.release_budget_reservation(f"bres_tsk_{t.task_id}")
                 self._router.store.complete_task(
                     t.task_id,
                     TaskStatus.FAILED,
@@ -520,8 +542,10 @@ class DurableScheduler:
             self._router.registry.release_capacity(head.provider_id, total_est, 0.0, False, lease_id=lease_id)
 
     def _execute_claimed_task(self, task: TaskRecord, worker_id: str, use_warm_pool: bool) -> None:
+        task_res_id = f"bres_tsk_{task.task_id}"
         job = self._router.store.get_job(task.job_id)
         if job and job.status == JobStatus.CANCELLED:
+            self._router.finops.release_budget_reservation(task_res_id)
             self._router.store.complete_task(
                 task.task_id, TaskStatus.CANCELLED, None, "", "job_cancelled", 0.0, 0.0, CostSource.RUNTIME_MEASURED
             )
@@ -541,7 +565,12 @@ class DurableScheduler:
             network_policy_version=task.network_policy_version,
             min_isolation=spec.effective_isolation(),
             allow_providers=[task.provider_id],
-            metadata={"job_id": task.job_id, "task_id": task.task_id, "mode": task.invocation_mode.value},
+            metadata={
+                "job_id": task.job_id,
+                "task_id": task.task_id,
+                "mode": task.invocation_mode.value,
+                "_budget_reservation_id": task_res_id,
+            },
         )
 
         t_start = time.perf_counter()
@@ -627,6 +656,7 @@ class DurableScheduler:
 
             classified = classify_error(exc)
             if classified.action == RetryAction.NO_RETRY:
+                self._router.finops.release_budget_reservation(task_res_id)
                 self._router.store.complete_task(
                     task.task_id,
                     TaskStatus.FAILED,
@@ -665,6 +695,7 @@ class DurableScheduler:
                     details={"task_id": task.task_id, "attempt": task.attempt, "error": err_str},
                 )
             else:
+                self._router.finops.release_budget_reservation(task_res_id)
                 self._router.store.complete_task(
                     task.task_id,
                     TaskStatus.RETRY_EXHAUSTED,

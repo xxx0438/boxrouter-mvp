@@ -283,23 +283,35 @@ class SecretVault:
                 (sandbox_id, tenant_id, ct_b64, now_iso),
             )
 
-    def load_sandbox_redaction_secrets(self, sandbox_id: str) -> List[str]:
-        """Load decrypted redaction secrets for a sandbox, or [] if absent or undecryptable."""
+    def load_sandbox_redaction_state(self, sandbox_id: str) -> Tuple[List[str], bool]:
+        """Load decrypted redaction secrets and whether decryption failed (e.g. key rotation).
+
+        Returns (secrets, undecryptable):
+        - ([], False) when no redaction record exists for the sandbox.
+        - (secrets, False) when decrypted cleanly.
+        - ([], True) when a redaction record exists but cannot be decrypted under the
+          current BOXROUTER_VAULT_MASTER_KEY so callers can fail closed on output redaction.
+        """
         with self._router.store._lock:
             row = self._router.store._conn.execute(
                 "SELECT ciphertext_b64 FROM sandbox_secret_redactions WHERE sandbox_id = ?",
                 (sandbox_id,),
             ).fetchone()
         if not row:
-            return []
+            return [], False
         try:
             data = json.loads(self._decrypt(row["ciphertext_b64"]))
             if isinstance(data, list):
-                return [str(x) for x in data if x]
+                return [str(x) for x in data if x], False
         except (ValueError, json.JSONDecodeError):
-            # Master key rotated/changed or corrupt ciphertext; cannot recover exact values.
-            return []
-        return []
+            # Master key rotated/changed or corrupt ciphertext; signal caller to fail closed.
+            return [], True
+        return [], True
+
+    def load_sandbox_redaction_secrets(self, sandbox_id: str) -> List[str]:
+        """Load decrypted redaction secrets for a sandbox, or [] if absent or undecryptable."""
+        secrets, _ = self.load_sandbox_redaction_state(sandbox_id)
+        return secrets
 
     def delete_sandbox_redaction_secrets(self, sandbox_id: str) -> None:
         with self._router.store._lock:

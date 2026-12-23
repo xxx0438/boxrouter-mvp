@@ -7,7 +7,7 @@ import math
 import uuid
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from pydantic import Field
 
@@ -406,6 +406,8 @@ class FinOpsEngine:
                     estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
                     task_count INTEGER NOT NULL DEFAULT 1,
                     gpu_hours REAL NOT NULL DEFAULT 0.0,
+                    concurrent_count INTEGER NOT NULL DEFAULT 1,
+                    job_id TEXT,
                     created_at TEXT NOT NULL,
                     expires_at TEXT NOT NULL
                 );
@@ -434,6 +436,18 @@ class FinOpsEngine:
             if "gpu_hours" not in cols:
                 self.store._conn.execute(
                     "ALTER TABLE finops_cost_records ADD COLUMN gpu_hours REAL NOT NULL DEFAULT 0.0"
+                )
+            res_cols = {
+                row["name"]
+                for row in self.store._conn.execute("PRAGMA table_info(finops_budget_reservations)").fetchall()
+            }
+            if "concurrent_count" not in res_cols:
+                self.store._conn.execute(
+                    "ALTER TABLE finops_budget_reservations ADD COLUMN concurrent_count INTEGER NOT NULL DEFAULT 1"
+                )
+            if "job_id" not in res_cols:
+                self.store._conn.execute(
+                    "ALTER TABLE finops_budget_reservations ADD COLUMN job_id TEXT"
                 )
 
     def _seed_default_price_tables(self) -> None:
@@ -886,6 +900,7 @@ class FinOpsEngine:
         task_count: int = 1,
         gpu_hours: float = 0.0,
         concurrent_increment: int = 1,
+        exclude_reservation_id: Optional[str] = None,
     ) -> BudgetCheckResult:
         now = _utc_now()
         now_iso = now.isoformat()
@@ -932,26 +947,41 @@ class FinOpsEngine:
             """,
             (tenant_id,),
         ).fetchone()
-        res_row = self.store._conn.execute(
-            """
-            SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS spend,
-                   COALESCE(SUM(task_count), 0) AS cnt,
-                   COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs
-            FROM finops_budget_reservations
-            WHERE tenant_id = ? AND expires_at > ?
-            """,
-            (tenant_id, now_iso),
-        ).fetchone()
+        if exclude_reservation_id:
+            res_row = self.store._conn.execute(
+                """
+                SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS spend,
+                       COALESCE(SUM(task_count), 0) AS cnt,
+                       COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs,
+                       COALESCE(SUM(concurrent_count), 0) AS conc_cnt
+                FROM finops_budget_reservations
+                WHERE tenant_id = ? AND expires_at > ? AND reservation_id != ?
+                """,
+                (tenant_id, now_iso, exclude_reservation_id),
+            ).fetchone()
+        else:
+            res_row = self.store._conn.execute(
+                """
+                SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS spend,
+                       COALESCE(SUM(task_count), 0) AS cnt,
+                       COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs,
+                       COALESCE(SUM(concurrent_count), 0) AS conc_cnt
+                FROM finops_budget_reservations
+                WHERE tenant_id = ? AND expires_at > ?
+                """,
+                (tenant_id, now_iso),
+            ).fetchone()
 
         res_spend = float(res_row["spend"] or 0.0)
         res_cnt = int(res_row["cnt"] or 0)
         res_gpu_hrs = float(res_row["gpu_hrs"] or 0.0)
+        res_conc_cnt = int(res_row["conc_cnt"] or 0)
 
         daily_spend = round(float(day_row["spend"] or 0.0) + res_spend, 6)
         daily_tasks = int(day_row["cnt"] or 0) + res_cnt
         daily_gpu_hours = round(float(day_row["gpu_hrs"] or 0.0) + res_gpu_hrs, 6)
         monthly_spend = round(float(month_row["spend"] or 0.0) + res_spend, 6)
-        active_concurrent = int(conc_row["cnt"] or 0) + res_cnt
+        active_concurrent = int(conc_row["cnt"] or 0) + res_conc_cnt
 
         reasons: List[str] = []
         alerts: List[str] = []
@@ -1031,6 +1061,7 @@ class FinOpsEngine:
         task_count: int = 1,
         gpu_hours: float = 0.0,
         concurrent_increment: int = 1,
+        exclude_reservation_id: Optional[str] = None,
     ) -> BudgetCheckResult:
         with self.store._lock:
             return self._evaluate_budget_locked(
@@ -1043,6 +1074,7 @@ class FinOpsEngine:
                 task_count=task_count,
                 gpu_hours=gpu_hours,
                 concurrent_increment=concurrent_increment,
+                exclude_reservation_id=exclude_reservation_id,
             )
 
     def reserve_budget(
@@ -1057,11 +1089,15 @@ class FinOpsEngine:
         gpu_hours: float = 0.0,
         concurrent_increment: int = 1,
         ttl_sec: int = 120,
+        exclude_reservation_id: Optional[str] = None,
+        concurrent_count: Optional[int] = None,
+        job_id: Optional[str] = None,
     ) -> Tuple[BudgetCheckResult, Optional[str]]:
         """Atomically check FinOps budget and reserve capacity in SQLite (prevents TOCTOU races)."""
         now = _utc_now()
         now_iso = now.isoformat()
         exp_iso = (now + timedelta(seconds=max(10, ttl_sec))).isoformat()
+        stored_conc = max(0, int(concurrent_increment if concurrent_count is None else concurrent_count))
         with self.store._lock:
             self.store._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1079,6 +1115,7 @@ class FinOpsEngine:
                     task_count=task_count,
                     gpu_hours=gpu_hours,
                     concurrent_increment=concurrent_increment,
+                    exclude_reservation_id=exclude_reservation_id,
                 )
                 if not result.allowed:
                     self.store._conn.execute("COMMIT")
@@ -1088,8 +1125,9 @@ class FinOpsEngine:
                     """
                     INSERT INTO finops_budget_reservations (
                         reservation_id, tenant_id, project_id, agent_id, provider_id,
-                        estimated_cost_usd, task_count, gpu_hours, created_at, expires_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        estimated_cost_usd, task_count, gpu_hours, concurrent_count, job_id,
+                        created_at, expires_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         res_id,
@@ -1100,12 +1138,107 @@ class FinOpsEngine:
                         round(estimated_cost_usd, 6),
                         max(1, int(task_count)),
                         round(max(0.0, float(gpu_hours)), 6),
+                        stored_conc,
+                        job_id,
                         now_iso,
                         exp_iso,
                     ),
                 )
                 self.store._conn.execute("COMMIT")
                 return result, res_id
+            except BaseException:
+                try:
+                    self.store._conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+
+    def reserve_job_budget(
+        self,
+        tenant_id: str,
+        project_id: str,
+        agent_id: str,
+        total_cost_usd: float,
+        total_tasks: int,
+        total_gpu_hours: float,
+        max_duration_sec: int,
+        per_provider: Dict[str, Dict[str, Any]],
+        task_reservations: List[Dict[str, Any]],
+        job_id: str,
+        ttl_sec: int = 3600,
+    ) -> Tuple[BudgetCheckResult, List[str], List[str]]:
+        """Atomically evaluate overall + per-provider budget for a batch job and insert per-task reservations."""
+        now = _utc_now()
+        now_iso = now.isoformat()
+        exp_iso = (now + timedelta(seconds=max(60, ttl_sec))).isoformat()
+        with self.store._lock:
+            self.store._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.store._conn.execute(
+                    "DELETE FROM finops_budget_reservations WHERE expires_at <= ?",
+                    (now_iso,),
+                )
+                overall = self._evaluate_budget_locked(
+                    tenant_id=tenant_id,
+                    estimated_cost_usd=total_cost_usd,
+                    project_id=project_id,
+                    agent_id=agent_id,
+                    provider_id=None,
+                    duration_sec=max_duration_sec,
+                    task_count=total_tasks,
+                    gpu_hours=total_gpu_hours,
+                    concurrent_increment=1 if total_tasks > 0 else 0,
+                )
+                offending: List[str] = []
+                first_fail = None if overall.allowed else overall
+                for pid, info in per_provider.items():
+                    p_res = self._evaluate_budget_locked(
+                        tenant_id=tenant_id,
+                        estimated_cost_usd=float(info["cost"]),
+                        project_id=project_id,
+                        agent_id=agent_id,
+                        provider_id=pid,
+                        duration_sec=int(info["max_dur"]),
+                        task_count=int(info["tasks"]),
+                        gpu_hours=float(info["gpu_hours"]),
+                        concurrent_increment=1 if int(info["tasks"]) > 0 else 0,
+                    )
+                    if not p_res.allowed:
+                        offending.append(pid)
+                        if first_fail is None:
+                            first_fail = p_res
+                if first_fail is not None:
+                    self.store._conn.execute("COMMIT")
+                    return first_fail, offending, []
+
+                inserted_ids: List[str] = []
+                for item in task_reservations:
+                    res_id = str(item["reservation_id"])
+                    self.store._conn.execute(
+                        """
+                        INSERT INTO finops_budget_reservations (
+                            reservation_id, tenant_id, project_id, agent_id, provider_id,
+                            estimated_cost_usd, task_count, gpu_hours, concurrent_count, job_id,
+                            created_at, expires_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                        """,
+                        (
+                            res_id,
+                            tenant_id,
+                            project_id,
+                            agent_id,
+                            str(item.get("provider_id") or "*"),
+                            round(float(item.get("cost", 0.0)), 6),
+                            1,
+                            round(max(0.0, float(item.get("gpu_hours", 0.0))), 6),
+                            job_id,
+                            now_iso,
+                            exp_iso,
+                        ),
+                    )
+                    inserted_ids.append(res_id)
+                self.store._conn.execute("COMMIT")
+                return overall, [], inserted_ids
             except BaseException:
                 try:
                     self.store._conn.execute("ROLLBACK")
@@ -1120,6 +1253,15 @@ class FinOpsEngine:
             self.store._conn.execute(
                 "DELETE FROM finops_budget_reservations WHERE reservation_id = ?",
                 (reservation_id,),
+            )
+
+    def release_job_budget_reservations(self, job_id: Optional[str]) -> None:
+        if not job_id:
+            return
+        with self.store._lock:
+            self.store._conn.execute(
+                "DELETE FROM finops_budget_reservations WHERE job_id = ?",
+                (job_id,),
             )
 
     # --- Per-(Provider, TaskType) Telemetry for Data-Driven Routing ---

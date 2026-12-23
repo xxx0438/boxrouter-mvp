@@ -273,8 +273,30 @@ class GovernanceStore:
                     policy_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS audit_integrity_incidents (
+                    incident_id TEXT PRIMARY KEY,
+                    detected_at TEXT NOT NULL,
+                    missing_triggers_json TEXT NOT NULL,
+                    acknowledged INTEGER NOT NULL DEFAULT 0,
+                    acknowledged_at TEXT,
+                    acknowledged_by TEXT
+                );
                 """
             )
+            if self._audit_triggers_missing_on_open:
+                self._conn.execute(
+                    """
+                    INSERT INTO audit_integrity_incidents (
+                        incident_id, detected_at, missing_triggers_json, acknowledged
+                    ) VALUES (?, ?, ?, 0)
+                    """,
+                    (
+                        f"ainc_{uuid.uuid4().hex[:12]}",
+                        _utc_now().isoformat(),
+                        json.dumps(list(self._audit_triggers_missing_on_open)),
+                    ),
+                )
             self._migrate_schema()
 
     def _migrate_schema(self) -> None:
@@ -1665,25 +1687,64 @@ class GovernanceStore:
             rows = self._conn.execute(
                 "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'"
             ).fetchall()
+            inc_rows = self._conn.execute(
+                """
+                SELECT incident_id, detected_at, missing_triggers_json
+                FROM audit_integrity_incidents
+                WHERE acknowledged = 0
+                ORDER BY detected_at ASC
+                """
+            ).fetchall()
         valid_present = {
             row["name"]
             for row in rows
             if row["sql"] and "RAISE(ABORT" in str(row["sql"]).upper()
         }
         missing_now = [t for t in self.REQUIRED_AUDIT_TRIGGERS if t not in valid_present]
-        missing_on_open = list(self._audit_triggers_missing_on_open)
+        persisted_incidents: List[Dict[str, Any]] = []
+        combined_missing: List[str] = list(self._audit_triggers_missing_on_open)
+        for inc in inc_rows:
+            try:
+                trigs = json.loads(inc["missing_triggers_json"])
+            except Exception:
+                trigs = []
+            persisted_incidents.append({
+                "incident_id": inc["incident_id"],
+                "detected_at": inc["detected_at"],
+                "missing_triggers": trigs,
+            })
+            for t in trigs:
+                if t not in combined_missing:
+                    combined_missing.append(t)
         return {
-            "ok": len(missing_now) == 0 and len(missing_on_open) == 0,
+            "ok": len(missing_now) == 0 and len(combined_missing) == 0 and len(persisted_incidents) == 0,
             "required_triggers": list(self.REQUIRED_AUDIT_TRIGGERS),
             "present_triggers": sorted(valid_present),
             "missing_triggers": missing_now,
-            "missing_on_open": missing_on_open,
+            "missing_on_open": combined_missing,
+            "persisted_incidents": persisted_incidents,
             "tamper_proof": False,
             "limitation": (
-                "SQLite triggers guard against in-DB UPDATE/DELETE/REPLACE while present, "
-                "but are not tamper-proof if a local file owner drops triggers and rewrites the DB file."
+                "SQLite triggers guard against in-DB UPDATE/DELETE/REPLACE while present, and offline "
+                "trigger deletion is persisted in audit_integrity_incidents across restarts until explicitly "
+                "acknowledged, but neither triggers nor incident rows are tamper-proof against a local "
+                "file owner who edits the .db file directly offline."
             ),
         }
+
+    def acknowledge_audit_integrity_incidents(self, acknowledged_by: str = "admin") -> int:
+        now_iso = _utc_now().isoformat()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE audit_integrity_incidents
+                SET acknowledged = 1, acknowledged_at = ?, acknowledged_by = ?
+                WHERE acknowledged = 0
+                """,
+                (now_iso, acknowledged_by),
+            )
+            self._audit_triggers_missing_on_open = []
+            return int(cur.rowcount or 0)
 
     def close(self) -> None:
         with self._lock:

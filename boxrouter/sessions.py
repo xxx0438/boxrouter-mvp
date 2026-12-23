@@ -546,6 +546,58 @@ class SessionManager:
             raise RuntimeError(f"Session '{session_id}' is in state '{sess.state.value}', not paused")
 
         if sess.pause_strategy == PauseStrategy.NATIVE_PAUSE and sess.sandbox_id:
+            from boxrouter.finops import BudgetExceededError
+            from boxrouter.policy import PolicyViolationError
+
+            req = SandboxRequest(
+                vcpu=sess.vcpu,
+                ram_gb=sess.ram_gb,
+                gpu=sess.gpu,
+                image=sess.image,
+                workspace_id=sess.workspace_id,
+                template_version=sess.template_version,
+                allow_providers=[sess.provider_id],
+            )
+            pol_dec = self._router.policy.enforce(tenant_id=tenant_id, request=req)
+            if sess.provider_id not in pol_dec.allowed_providers:
+                raise PolicyViolationError(
+                    f"Provider '{sess.provider_id}' is not allowed by tenant policy",
+                    policy_decision=pol_dec,
+                )
+            est_cost = 0.0
+            try:
+                spec = self._router.registry.get_spec(sess.provider_id)
+                est_cost = spec.pricing.estimate_cost_usd(
+                    vcpu=sess.vcpu,
+                    ram_gb=sess.ram_gb,
+                    duration_sec=req.timeout_sec,
+                    gpu=sess.gpu,
+                )
+            except KeyError:
+                pass
+            gpu_hours = (req.timeout_sec / 3600.0) if sess.gpu else 0.0
+            budget_res = self._router.finops.check_budget(
+                tenant_id=tenant_id,
+                estimated_cost_usd=est_cost,
+                provider_id=sess.provider_id,
+                duration_sec=req.timeout_sec,
+                task_count=1,
+                gpu_hours=gpu_hours,
+                concurrent_increment=0,
+            )
+            if not budget_res.allowed:
+                self._router.store.log_event(
+                    action="budget_rejected",
+                    tenant_id=tenant_id,
+                    provider_id=sess.provider_id,
+                    status="denied",
+                    details={"action": budget_res.action, "reasons": budget_res.reasons, "source": "session_resume"},
+                )
+                raise BudgetExceededError(
+                    f"Budget exceeded ({budget_res.action}): {'; '.join(budget_res.reasons)}",
+                    result=budget_res,
+                    action=budget_res.action,
+                )
             self._router.resume(sess.sandbox_id)
             sess.state = SessionState.ACTIVE
         elif sess.pause_strategy == PauseStrategy.SNAPSHOT_REBUILD and sess.last_snapshot_id:

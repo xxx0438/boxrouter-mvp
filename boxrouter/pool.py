@@ -148,8 +148,15 @@ class WarmSandboxPool:
 
         # Untrusted workloads never reuse pooled sandboxes
         allow_pool_checkout = target_pid is not None and not request.untrusted_code
+        task_res_id = (
+            request.metadata.get("_budget_reservation_id")
+            if isinstance(request.metadata, dict)
+            else None
+        )
+        est_cost = 0.0
+        gpu_hours = (request.timeout_sec / 3600.0) if request.gpu else 0.0
+        pool_res_id: Optional[str] = None
         if allow_pool_checkout:
-            est_cost = 0.0
             try:
                 spec = self._router.registry.get_spec(target_pid)
                 est_cost = spec.pricing.estimate_cost_usd(
@@ -160,8 +167,7 @@ class WarmSandboxPool:
                 )
             except KeyError:
                 pass
-            gpu_hours = (request.timeout_sec / 3600.0) if request.gpu else 0.0
-            budget_res = self._router.finops.check_budget(
+            budget_res, pool_res_id = self._router.finops.reserve_budget(
                 tenant_id=tenant_id,
                 estimated_cost_usd=est_cost,
                 project_id=request.project_id,
@@ -171,6 +177,9 @@ class WarmSandboxPool:
                 task_count=1,
                 gpu_hours=gpu_hours,
                 concurrent_increment=0,
+                concurrent_count=0,
+                ttl_sec=60,
+                exclude_reservation_id=task_res_id,
             )
             if not budget_res.allowed:
                 if budget_res.action in (
@@ -193,36 +202,60 @@ class WarmSandboxPool:
                     )
 
         if allow_pool_checkout:
-            key = self._key_for_request(target_pid, request, tenant_id)
-            row = self._router.store.pool_atomic_checkout(
-                pool_key=key,
-                lease_owner=owner,
-                tenant_id=tenant_id,
-                workspace_id=request.workspace_id,
-                lease_ttl_sec=self._default_lease_ttl_sec,
-            )
-            if row is not None:
-                sid = row["sandbox_id"]
-                epoch = int(row.get("owner_epoch") or 1)
-                with self._lock:
-                    session = self._sessions.get(sid)
-                    if session is not None and session.record.tenant_id == tenant_id:
-                        self._hits += 1
-                        setattr(session, "_pool_epoch", epoch)
-                        return session
-                # v0.7 Cross-process handle reconstruction via adapter.reconnect()
-                sbx_rec = self._router.store.get_sandbox(sid, tenant_id=tenant_id)
-                if sbx_rec is not None:
-                    adapter = self._router._adapters.get(sbx_rec.provider_id)
-                    if adapter is not None and adapter.reconnect(sbx_rec.provider_sandbox_id):
-                        from boxrouter.client import SandboxSession
-                        reconstructed = SandboxSession(self._router, sbx_rec)
-                        setattr(reconstructed, "_pool_epoch", epoch)
-                        with self._lock:
-                            self._sessions[sid] = reconstructed
+            try:
+                key = self._key_for_request(target_pid, request, tenant_id)
+                row = self._router.store.pool_atomic_checkout(
+                    pool_key=key,
+                    lease_owner=owner,
+                    tenant_id=tenant_id,
+                    workspace_id=request.workspace_id,
+                    lease_ttl_sec=self._default_lease_ttl_sec,
+                )
+                if row is not None:
+                    sid = row["sandbox_id"]
+                    epoch = int(row.get("owner_epoch") or 1)
+                    hit_session: Optional["SandboxSession"] = None
+                    with self._lock:
+                        session = self._sessions.get(sid)
+                        if session is not None and session.record.tenant_id == tenant_id:
                             self._hits += 1
-                        return reconstructed
-                self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+                            setattr(session, "_pool_epoch", epoch)
+                            hit_session = session
+                    if hit_session is None:
+                        # v0.7 Cross-process handle reconstruction via adapter.reconnect()
+                        sbx_rec = self._router.store.get_sandbox(sid, tenant_id=tenant_id)
+                        if sbx_rec is not None:
+                            adapter = self._router._adapters.get(sbx_rec.provider_id)
+                            if adapter is not None and adapter.reconnect(sbx_rec.provider_sandbox_id):
+                                from boxrouter.client import SandboxSession
+                                reconstructed = SandboxSession(self._router, sbx_rec)
+                                setattr(reconstructed, "_pool_epoch", epoch)
+                                with self._lock:
+                                    self._sessions[sid] = reconstructed
+                                    self._hits += 1
+                                hit_session = reconstructed
+                    if hit_session is not None:
+                        runtime_cost = 0.0 if hit_session.record.uses_free_tier else est_cost
+                        self._router.finops.record_execution_cost(
+                            tenant_id=tenant_id,
+                            provider_id=hit_session.provider_id,
+                            estimated_cost_usd=est_cost,
+                            runtime_calculated_cost_usd=runtime_cost,
+                            provider_resource_id=hit_session.record.provider_sandbox_id,
+                            sandbox_id=hit_session.sandbox_id,
+                            project_id=request.project_id,
+                            agent_id=request.agent_id,
+                            task_type=request.task_type.value if request.task_type else request.workload.value,
+                            duration_sec=max(1.0, float(request.timeout_sec)),
+                            vcpu=request.vcpu,
+                            gpu_hours=gpu_hours,
+                        )
+                        if task_res_id:
+                            self._router.finops.release_budget_reservation(task_res_id)
+                        return hit_session
+                    self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+            finally:
+                self._router.finops.release_budget_reservation(pool_res_id)
 
         with self._lock:
             self._misses += 1

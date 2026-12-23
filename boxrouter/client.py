@@ -36,7 +36,7 @@ from boxrouter.router import WorkloadAwareRouter
 from boxrouter.scheduler import DurableScheduler
 from boxrouter.sessions import SessionManager
 from boxrouter.vault import SecretVault
-from boxrouter.policy import PolicyEngine, PolicyViolationError, PolicyViolationError
+from boxrouter.policy import PolicyEngine, PolicyViolationError
 from boxrouter.finops import BudgetExceededError, FinOpsEngine, OverBudgetAction
 from boxrouter.security import redact_text
 
@@ -210,6 +210,7 @@ class BoxRouter:
     def cancel_job(self, job_id: str, tenant_id: Optional[str] = None) -> Optional[JobRecord]:
         rec = self.store.cancel_job(job_id, tenant_id=tenant_id)
         if rec:
+            self.finops.release_job_budget_reservations(job_id)
             self.store.log_event(action="job_cancelled", job_id=job_id, tenant_id=rec.tenant_id)
         return rec
 
@@ -407,6 +408,11 @@ class BoxRouter:
             adapter = self._adapters[pid]
 
             # Atomically check and reserve FinOps budget to prevent concurrent TOCTOU bypasses
+            task_res_id = (
+                req.metadata.get("_budget_reservation_id")
+                if isinstance(req.metadata, dict)
+                else None
+            )
             cand_budget, budget_res_id = self.finops.reserve_budget(
                 tenant_id=tenant_id,
                 estimated_cost_usd=cand.estimated_cost_usd,
@@ -417,15 +423,21 @@ class BoxRouter:
                 task_count=1,
                 gpu_hours=req_gpu_hours,
                 ttl_sec=max(60, req.timeout_sec + 30),
+                exclude_reservation_id=task_res_id,
             )
             if not cand_budget.allowed:
                 last_budget_rejection = cand_budget
                 errors.append(f"{pid}: budget exceeded ({'; '.join(cand_budget.reasons)})")
                 continue
 
-            lease_id = self.registry.reserve_capacity(
-                pid, cand.estimated_cost_usd, cand.uses_free_tier, ttl_sec=max(60, req.timeout_sec + 30)
-            )
+            lease_id = None
+            try:
+                lease_id = self.registry.reserve_capacity(
+                    pid, cand.estimated_cost_usd, cand.uses_free_tier, ttl_sec=max(60, req.timeout_sec + 30)
+                )
+            except BaseException:
+                self.finops.release_budget_reservation(budget_res_id)
+                raise
             if not lease_id:
                 self.finops.release_budget_reservation(budget_res_id)
                 non_budget_failures += 1
@@ -434,6 +446,7 @@ class BoxRouter:
 
             t0 = time.perf_counter()
             raw_secrets: List[str] = []
+            lease_bound = False
             try:
                 spawn_req = req
                 if req.secret_refs:
@@ -461,6 +474,7 @@ class BoxRouter:
                         self._sandbox_secrets[sandbox_id] = list(raw_secrets)
                     self.vault.store_sandbox_redaction_secrets(sandbox_id, tenant_id, raw_secrets)
                 self.store.bind_lease_sandbox(lease_id, sandbox_id)
+                lease_bound = True
 
                 record = SandboxRecord(
                     sandbox_id=sandbox_id,
@@ -503,6 +517,8 @@ class BoxRouter:
                 )
                 self.finops.release_budget_reservation(budget_res_id)
                 budget_res_id = None
+                if task_res_id:
+                    self.finops.release_budget_reservation(task_res_id)
                 self.store.log_event(
                     action="spawn",
                     tenant_id=tenant_id,
@@ -525,9 +541,11 @@ class BoxRouter:
             except Exception as exc:
                 non_budget_failures += 1
                 self.finops.release_budget_reservation(budget_res_id)
-                self.registry.release_capacity(
-                    pid, cand.estimated_cost_usd, 0.0, cand.uses_free_tier, lease_id=lease_id
-                )
+                budget_res_id = None
+                if not lease_bound:
+                    self.registry.release_capacity(
+                        pid, cand.estimated_cost_usd, 0.0, cand.uses_free_tier, lease_id=lease_id
+                    )
                 safe_err = redact_text(str(exc), extra_secrets=raw_secrets)
                 self.registry.record_failure(pid, safe_err)
                 tt_label = req.task_type.value if req.task_type else req.workload.value
@@ -547,6 +565,14 @@ class BoxRouter:
                     details={"error": safe_err},
                     extra_secrets=raw_secrets,
                 )
+            except BaseException:
+                self.finops.release_budget_reservation(budget_res_id)
+                budget_res_id = None
+                if not lease_bound:
+                    self.registry.release_capacity(
+                        pid, cand.estimated_cost_usd, 0.0, cand.uses_free_tier, lease_id=lease_id
+                    )
+                raise
 
         if non_budget_failures == 0 and last_budget_rejection is not None:
             self.store.log_event(
@@ -575,6 +601,18 @@ class BoxRouter:
             raise KeyError(f"Sandbox '{sandbox_id}' not found")
         return rec
 
+    def _get_sandbox_redaction_state(self, sandbox_id: str) -> tuple[List[str], bool]:
+        with self._lock:
+            raw_secrets = list(self._sandbox_secrets.get(sandbox_id, ()))
+        if raw_secrets:
+            return raw_secrets, False
+        persisted_secrets, undecryptable = self.vault.load_sandbox_redaction_state(sandbox_id)
+        if persisted_secrets:
+            with self._lock:
+                self._sandbox_secrets[sandbox_id] = list(persisted_secrets)
+            return persisted_secrets, False
+        return [], undecryptable
+
     def exec(
         self,
         sandbox_id: str,
@@ -598,17 +636,48 @@ class BoxRouter:
             raise PolicyViolationError(
                 f"Exec timeout {timeout_sec}s exceeds tenant policy max_timeout_sec={rule.max_timeout_sec}s"
             )
+        raw_secrets, redaction_unavailable = self._get_sandbox_redaction_state(sandbox_id)
         adapter = self._adapters[rec.provider_id]
-        result = adapter.exec(rec.provider_sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
-        with self._lock:
-            raw_secrets = list(self._sandbox_secrets.get(sandbox_id, ()))
-        if not raw_secrets:
-            persisted_secrets = self.vault.load_sandbox_redaction_secrets(sandbox_id)
-            if persisted_secrets:
-                raw_secrets = persisted_secrets
-                with self._lock:
-                    self._sandbox_secrets[sandbox_id] = list(persisted_secrets)
-        if raw_secrets:
+        try:
+            result = adapter.exec(rec.provider_sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
+        except Exception as exc:
+            if redaction_unavailable:
+                safe_err = "[REDACTED_ERROR: vault redaction key unavailable after master key rotation]"
+                self.store.log_event(
+                    action="redaction_key_unavailable",
+                    tenant_id=rec.tenant_id,
+                    sandbox_id=sandbox_id,
+                    provider_id=rec.provider_id,
+                    status="warning",
+                    details={"reason": "sandbox_secret_redactions_undecryptable_after_key_rotation", "phase": "exec_error"},
+                )
+            else:
+                safe_err = redact_text(str(exc), extra_secrets=raw_secrets)
+            if isinstance(exc, AdapterError):
+                raise AdapterError(safe_err) from None
+            try:
+                redacted_exc = exc.__class__(safe_err)
+            except Exception:
+                redacted_exc = RuntimeError(safe_err)
+            raise redacted_exc from None
+
+        if redaction_unavailable:
+            self.store.log_event(
+                action="redaction_key_unavailable",
+                tenant_id=rec.tenant_id,
+                sandbox_id=sandbox_id,
+                provider_id=rec.provider_id,
+                status="warning",
+                details={"reason": "sandbox_secret_redactions_undecryptable_after_key_rotation", "phase": "exec_output"},
+            )
+            marker = "[REDACTED_OUTPUT: vault redaction key unavailable after master key rotation]"
+            result = result.model_copy(
+                update={
+                    "stdout": marker if result.stdout else "",
+                    "stderr": marker if result.stderr else "",
+                }
+            )
+        elif raw_secrets:
             result = result.model_copy(
                 update={
                     "stdout": redact_text(result.stdout, extra_secrets=raw_secrets),
@@ -623,7 +692,11 @@ class BoxRouter:
             status="ok" if result.exit_code == 0 else ("timed_out" if result.exit_code == 124 else "nonzero_exit"),
             latency_ms=result.duration_ms,
             details={
-                "command": redact_text(command[:200], extra_secrets=raw_secrets),
+                "command": (
+                    "[REDACTED_COMMAND: vault redaction key unavailable]"
+                    if redaction_unavailable
+                    else redact_text(command[:200], extra_secrets=raw_secrets)
+                ),
                 "exit_code": result.exit_code,
             },
             extra_secrets=raw_secrets,

@@ -9,7 +9,7 @@ import time
 from collections import deque
 from contextlib import asynccontextmanager
 from typing import Any, Deque, Dict, Optional
-from boxrouter.finops import OverBudgetAction
+from boxrouter.finops import BudgetExceededError, OverBudgetAction
 from boxrouter.diagnostics import run_doctor, slo_snapshot
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from boxrouter.adapters.base import AdapterError
 from boxrouter.client import BoxRouter, NoEligibleProviderError
 from boxrouter.models import BatchRequest, SandboxRequest, SandboxState, TaskStatus
-from boxrouter.policy import EgressPolicy, TenantPolicyRule, evaluate_egress
+from boxrouter.policy import EgressPolicy, PolicyViolationError, TenantPolicyRule, evaluate_egress
 from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore, redact_text
 from boxrouter.vault import is_production_env
 
@@ -172,44 +172,61 @@ def create_app(
 ) -> FastAPI:
     resolved_mode = (run_mode or os.environ.get("BOXROUTER_RUN_MODE", "all-in-one")).lower()
 
-    if router is None:
+    owns_router = router is None
+    if owns_router:
         resolved_db = db_path or os.environ.get("BOXROUTER_DB_PATH", "boxrouter_control_plane.db")
         resolved_sim = (
             allow_simulated_cloud
             if allow_simulated_cloud is not None
             else os.environ.get("BOXROUTER_SIMULATE_CLOUD", "0") == "1"
         )
+        # Start the TTL reaper inside ASGI lifespan rather than during create_app()
+        # so creating an app or failing startup never leaks background threads.
         router = BoxRouter(
             db_path=resolved_db,
             allow_simulated_cloud=resolved_sim,
+            enable_ttl_reaper=False,
             start_background_workers=False,
         )
 
     resolved_keys = api_keys if api_keys is not None else _parse_api_keys_env()
     key_store: Optional[SQLiteAPIKeyStore] = None
-    if key_manager is None:
-        km = APIKeyManager()
-        # Persist admin-created keys in the control-plane SQLite file so they survive
-        # restarts. An in-memory database cannot survive a restart, so skip it there.
-        store_path = getattr(router.store, "db_path", ":memory:")
-        if store_path and store_path != ":memory:":
-            key_store = SQLiteAPIKeyStore(store_path)
-            km.attach_store(key_store)
-        km.add_env_keys(resolved_keys)
-        if is_production_env() and not km.has_usable_keys():
-            if key_store is not None:
+    try:
+        if key_manager is None:
+            km = APIKeyManager()
+            # Persist admin-created keys in the control-plane SQLite file so they survive
+            # restarts. An in-memory database cannot survive a restart, so skip it there.
+            store_path = getattr(router.store, "db_path", ":memory:")
+            if store_path and store_path != ":memory:":
+                key_store = SQLiteAPIKeyStore(store_path)
+                km.attach_store(key_store)
+            km.add_env_keys(resolved_keys)
+            if is_production_env() and not km.has_usable_keys():
+                raise RuntimeError(
+                    "BOXROUTER_API_KEYS must configure at least one API key when BOXROUTER_ENV=production "
+                    "(or a usable key created through the admin API must be persisted); "
+                    "refusing to start an API with no configured credentials."
+                )
+        else:
+            km = key_manager
+    except BaseException:
+        if key_store is not None:
+            try:
                 key_store.close()
-            raise RuntimeError(
-                "BOXROUTER_API_KEYS must configure at least one API key when BOXROUTER_ENV=production "
-                "(or a usable key created through the admin API must be persisted); "
-                "refusing to start an API with no configured credentials."
-            )
-    else:
-        km = key_manager
+            except Exception:
+                pass
+        if owns_router:
+            try:
+                router.close()
+            except Exception:
+                pass
+        raise
     limiter = TenantRateLimiter(max_requests_per_min=max_requests_per_min)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if owns_router:
+            app.state.router.reaper.start()
         if resolved_mode == "all-in-one":
             app.state.router.scheduler.recover_on_startup()
             app.state.router.scheduler.start_workers()
@@ -219,6 +236,8 @@ def create_app(
             if resolved_mode == "all-in-one":
                 app.state.router.scheduler.stop_workers()
                 app.state.router.warm_pool.drain()
+            if owns_router:
+                app.state.router.close()
             if key_store is not None:
                 key_store.close()
 
@@ -328,6 +347,10 @@ def create_app(
                 "warmed_sandbox_ids": ids,
                 "pool": app.state.router.warm_pool.stats(tenant_id=principal.tenant_id),
             }
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
         except (NoEligibleProviderError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
 
@@ -353,8 +376,13 @@ def create_app(
         total = sum(g.count for g in req.groups)
         if total > app.state.max_tasks_per_job:
             raise HTTPException(status_code=413, detail=f"Job size {total} exceeds max limit {app.state.max_tasks_per_job}")
-        job = app.state.router.submit_job(req, tenant_id=principal.tenant_id)
-        return job.model_dump(mode="json")
+        try:
+            job = app.state.router.submit_job(req, tenant_id=principal.tenant_id)
+            return job.model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
 
     @app.get("/v1/jobs/{job_id}")
     def get_job(job_id: str, principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
@@ -412,6 +440,10 @@ def create_app(
         try:
             result = await app.state.router.execute_batch_async(req, tenant_id=principal.tenant_id)
             return result.model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
         except NoEligibleProviderError as exc:
             raise HTTPException(status_code=503, detail=redact_text(str(exc), max_len=300)) from exc
 
@@ -422,6 +454,10 @@ def create_app(
         try:
             session = app.state.router.spawn(req, tenant_id=principal.tenant_id)
             return session.record.model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
         except NoEligibleProviderError as exc:
             raise HTTPException(status_code=503, detail=redact_text(str(exc), max_len=300)) from exc
 
@@ -559,6 +595,10 @@ def create_app(
                 max_duration_sec=payload.max_duration_sec,
             )
             return sess.model_dump(mode="json")
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except NoEligibleProviderError as exc:
@@ -694,6 +734,18 @@ def create_app(
             raise HTTPException(status_code=404, detail="Secret not found")
         return {"secret_id": secret_id, "revoked": True}
 
+    @app.get("/v1/policy/tenant")
+    def get_tenant_policy(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        rule = app.state.router.policy.get_tenant_policy(principal.tenant_id)
+        return rule.model_dump(mode="json")
+
+    @app.put("/v1/policy/tenant")
+    def set_tenant_policy(
+        rule: TenantPolicyRule, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        saved = app.state.router.policy.set_tenant_policy(principal.tenant_id, rule)
+        return saved.model_dump(mode="json")
+
     @app.post("/v1/policy/evaluate")
     def evaluate_policy(
         req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
@@ -705,16 +757,25 @@ def create_app(
     def check_egress(
         payload: EgressCheckPayload, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
+        """Advisory egress policy evaluation only; does not intercept or block live network traffic."""
         pol = payload.policy or app.state.router.policy.get_tenant_policy(principal.tenant_id).default_egress
         dec = evaluate_egress(pol, payload.target_host, payload.target_port)
         if not dec.allowed:
             app.state.router.store.log_event(
-                action="egress_blocked",
+                action="egress_check_denied",
                 tenant_id=principal.tenant_id,
                 status="denied",
-                details={"host": dec.target_host, "port": dec.target_port, "reason": dec.reason},
+                details={
+                    "host": dec.target_host,
+                    "port": dec.target_port,
+                    "reason": dec.reason,
+                    "advisory_only": True,
+                },
             )
-        return dec.model_dump(mode="json")
+        out = dec.model_dump(mode="json")
+        out["advisory_only"] = True
+        out["enforced_on_network"] = False
+        return out
 
     @app.get("/v1/audit/export")
     def export_audit(
@@ -726,6 +787,7 @@ def create_app(
             "tenant_id": principal.tenant_id,
             "count": len(events),
             "immutable": True,
+            "enforcement": "sqlite_append_only_triggers",
             "events": [e.model_dump(mode="json") for e in events],
         }
 

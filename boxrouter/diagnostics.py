@@ -94,6 +94,7 @@ def check_migrations(router: "BoxRouter") -> Dict[str, Any]:
         "finops_discrepancies",
         "finops_budgets",
         "finops_telemetry",
+        "tenant_policies",
     ]
     with router.store._lock:
         existing = {
@@ -123,9 +124,9 @@ def slo_snapshot(router: "BoxRouter") -> Dict[str, Any]:
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "sli_definitions": {
             "api_availability": "Percentage of non-5xx control-plane API responses excluding upstream provider outages.",
-            "job_durability": "100% of accepted jobs persisted durably in SQLite WAL / PostgreSQL before 202 response.",
+            "job_durability": "100% of accepted jobs persisted durably in single-node SQLite WAL before 202 response.",
             "duplicate_execution_prevention": "Atomic task claim/lease fencing prevents parallel duplicate execution on the same lease.",
-            "provider_concurrency_cap": "Transactional provider_leases / advisory locks strictly bound concurrent sandboxes.",
+            "provider_concurrency_cap": "Transactional SQLite provider_leases bound concurrent sandboxes on a single node.",
             "tenant_isolation": "SQL-level tenant_id filtering across jobs, tasks, sandboxes, pool, sessions, secrets, audit & FinOps.",
             "cost_traceability": "Every cost record tracks price_table_version, provider_resource_id, and separated cost tiers.",
         },

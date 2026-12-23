@@ -10,10 +10,9 @@
 ## 2. Deployment & Scaling Topology
 
 - **Local / Single-Node Multi-Process**: Share a persistent SQLite file (`BOXROUTER_DB_PATH=/var/lib/boxrouter/state.db`) with `PRAGMA journal_mode=WAL` and `BEGIN IMMEDIATE` atomic lease transactions. Multiple worker processes share exact provider concurrency caps via `provider_leases`.
-- **Multi-Host Production (PostgreSQL Migration)**:
-  1. Provision PostgreSQL 15+ and install `pip install 'boxrouter[postgres]'`.
-  2. Mirror the 7 normalized tables (`sandboxes`, `provider_leases`, `provider_spend`, `pool_entries`, `jobs`, `tasks`, `cost_ledger`, `audit_events`) using `SELECT ... FOR UPDATE SKIP LOCKED` in `claim_next_task()` and `pool_atomic_checkout()`.
-  3. Run `scheduler.recover_on_startup()` on worker boot to re-queue expired task leases and reap stale pool entries.
+- **Multi-Host PostgreSQL (Not Yet Wired)**:
+  - The current runtime persists control-plane state in single-node SQLite WAL only. Setting `BOXROUTER_DATABASE_URL` refuses startup.
+  - `boxrouter.storage.PostgresCoordinationStore` implements only the coordination subset and is not instantiated by the server or worker runtime. `boxrouter.storage.migrator` exports SQLite snapshots to JSON and compares row-count manifests; there is no automated PostgreSQL importer yet.
 
 ## 3. Rollback & Recovery Procedure
 

@@ -41,7 +41,7 @@ from boxrouter.pool import WarmSandboxPool
 from boxrouter.scheduler import DurableScheduler
 from boxrouter.sessions import SessionManager
 from boxrouter.vault import SecretMetadata, SecretVault
-from boxrouter.policy import EgressDecision, EgressMode, EgressPolicy, PolicyDecision, PolicyEngine, TenantPolicyRule, evaluate_egress
+from boxrouter.policy import EgressDecision, EgressMode, EgressPolicy, PolicyDecision, PolicyEngine, PolicyViolationError, TenantPolicyRule, evaluate_egress
 from boxrouter.security import APIKeyManager, AuthPrincipal, redact_dict, redact_text
 
 __all__ = [
@@ -55,6 +55,8 @@ __all__ = [
     "SecretMetadata",
     "PolicyEngine",
     "PolicyDecision",
+    "PolicyViolationError",
+    "BudgetExceededError",
     "TenantPolicyRule",
     "EgressPolicy",
     "EgressMode",
@@ -102,6 +104,6 @@ __all__ = [
     "WorkloadProfile",
 ]
 
-from boxrouter.finops import FinOpsEngine, CostTier, OverBudgetAction, SelfHostedTCOConfig
+from boxrouter.finops import BudgetExceededError, FinOpsEngine, CostTier, OverBudgetAction, SelfHostedTCOConfig
 
 from boxrouter.diagnostics import check_config, check_credentials, check_migrations, run_doctor, slo_snapshot

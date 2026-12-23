@@ -5,7 +5,7 @@ import re
 import secrets
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from boxrouter.models import CompatBaseModel
 
@@ -25,11 +25,21 @@ _SECRET_PATTERNS = [
 ]
 
 
-def redact_text(text: str, max_len: Optional[int] = None) -> str:
-    """Mask sensitive credentials/tokens and optionally bound text size."""
+def redact_text(
+    text: str,
+    max_len: Optional[int] = None,
+    extra_secrets: Optional[Iterable[str]] = None,
+) -> str:
+    """Mask sensitive credentials/tokens and any exact injected secret values."""
     if not text:
         return text
     cleaned = text
+    if extra_secrets:
+        # Replace longest exact secret values first to avoid partial matches
+        exact_vals = sorted({s for s in extra_secrets if s}, key=len, reverse=True)
+        for val in exact_vals:
+            if val in cleaned:
+                cleaned = cleaned.replace(val, "[REDACTED_SECRET]")
     for pattern, repl in _SECRET_PATTERNS:
         cleaned = pattern.sub(repl, cleaned)
     if max_len is not None and len(cleaned) > max_len:
@@ -37,20 +47,27 @@ def redact_text(text: str, max_len: Optional[int] = None) -> str:
     return cleaned
 
 
-def redact_dict(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Recursively redact secret keys and token patterns in dictionaries."""
+def redact_dict(
+    data: Dict[str, Any],
+    extra_secrets: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
+    """Recursively redact secret keys, token patterns, and exact injected secrets in dictionaries."""
     out: Dict[str, Any] = {}
     sensitive_keys = ("key", "secret", "token", "password", "passwd", "authorization", "credential")
+    secret_list = list(extra_secrets) if extra_secrets else None
     for k, v in data.items():
         k_lower = str(k).lower()
         if any(s in k_lower for s in sensitive_keys):
             out[k] = "[REDACTED]"
         elif isinstance(v, str):
-            out[k] = redact_text(v, max_len=2000)
+            out[k] = redact_text(v, max_len=2000, extra_secrets=secret_list)
         elif isinstance(v, dict):
-            out[k] = redact_dict(v)
+            out[k] = redact_dict(v, extra_secrets=secret_list)
         elif isinstance(v, list):
-            out[k] = [redact_text(x, max_len=1000) if isinstance(x, str) else x for x in v]
+            out[k] = [
+                redact_text(x, max_len=1000, extra_secrets=secret_list) if isinstance(x, str) else x
+                for x in v
+            ]
         else:
             out[k] = v
     return out

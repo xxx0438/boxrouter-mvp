@@ -174,7 +174,7 @@ providers:
       supports_public_ports: true
       supports_warm_reuse: true
       supports_untrusted_code: true
-      supports_egress_policy: true
+      supports_egress_policy: false
     limits:
       max_concurrent: 20
       max_duration_sec: 3600
@@ -229,7 +229,7 @@ providers:
       supports_public_ports: true
       supports_warm_reuse: true
       supports_untrusted_code: true
-      supports_egress_policy: true
+      supports_egress_policy: false
     limits:
       max_concurrent: 25
       max_duration_sec: 14400
@@ -284,7 +284,7 @@ providers:
       supports_public_ports: true
       supports_warm_reuse: true
       supports_untrusted_code: true
-      supports_egress_policy: true
+      supports_egress_policy: false
     limits:
       max_concurrent: 50
       max_duration_sec: 86400

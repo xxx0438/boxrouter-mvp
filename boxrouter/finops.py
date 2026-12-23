@@ -36,6 +36,20 @@ class OverBudgetAction(str, Enum):
     MANUAL_APPROVAL = "manual_approval"
 
 
+class BudgetExceededError(PermissionError):
+    """Raised when a FinOps budget or quota guardrail blocks execution."""
+
+    def __init__(
+        self,
+        message: str,
+        result: Optional["BudgetCheckResult"] = None,
+        action: str = "reject",
+    ) -> None:
+        super().__init__(message)
+        self.result = result
+        self.action = action
+
+
 class PriceTableVersion(CompatBaseModel):
     version_id: str
     provider_id: str
@@ -877,10 +891,19 @@ class FinOpsEngine:
                 """,
                 (tenant_id, month_start),
             ).fetchone()
+            conc_row = self.store._conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM sandboxes
+                WHERE tenant_id = ? AND state IN ('running', 'paused')
+                """,
+                (tenant_id,),
+            ).fetchone()
 
         daily_spend = round(float(day_row["spend"] or 0.0), 6)
         daily_tasks = int(day_row["cnt"] or 0)
         monthly_spend = round(float(month_row["spend"] or 0.0), 6)
+        active_concurrent = int(conc_row["cnt"] or 0)
 
         reasons: List[str] = []
         alerts: List[str] = []
@@ -912,6 +935,10 @@ class FinOpsEngine:
 
             if r["max_daily_tasks"] is not None and daily_tasks >= int(r["max_daily_tasks"]):
                 reasons.append(f"max_daily_tasks_exceeded({daily_tasks}>={r['max_daily_tasks']})")
+                chosen_action = action
+
+            if r["max_concurrent"] is not None and active_concurrent >= int(r["max_concurrent"]):
+                reasons.append(f"max_concurrent_exceeded({active_concurrent}>={r['max_concurrent']})")
                 chosen_action = action
 
             if r["max_duration_sec"] is not None and duration_sec > int(r["max_duration_sec"]):

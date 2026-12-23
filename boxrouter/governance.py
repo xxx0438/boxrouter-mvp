@@ -6,7 +6,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from boxrouter.models import (
     AuditEvent,
@@ -225,6 +225,31 @@ class GovernanceStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(timestamp DESC);
                 CREATE INDEX IF NOT EXISTS idx_audit_sbx ON audit_events(sandbox_id);
+
+                CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_update
+                BEFORE UPDATE ON audit_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'audit_events is append-only: UPDATE is forbidden');
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_delete
+                BEFORE DELETE ON audit_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'audit_events is append-only: DELETE is forbidden');
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_replace
+                BEFORE INSERT ON audit_events
+                WHEN EXISTS (SELECT 1 FROM audit_events WHERE event_id = NEW.event_id)
+                BEGIN
+                    SELECT RAISE(ABORT, 'audit_events is append-only: replacing existing rows is forbidden');
+                END;
+
+                CREATE TABLE IF NOT EXISTS tenant_policies (
+                    tenant_id TEXT PRIMARY KEY,
+                    policy_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             self._migrate_schema()
@@ -1452,6 +1477,25 @@ class GovernanceStore:
             metadata=json.loads(row["metadata_json"] or "{}"),
         )
 
+    def save_tenant_policy(self, tenant_id: str, policy_json: str) -> None:
+        now_iso = _utc_now().isoformat()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO tenant_policies (tenant_id, policy_json, updated_at)
+                VALUES (?, ?, ?)
+                """,
+                (tenant_id, policy_json, now_iso),
+            )
+
+    def load_tenant_policy(self, tenant_id: str) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT policy_json FROM tenant_policies WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()
+            return str(row["policy_json"]) if row else None
+
     def log_event(
         self,
         action: str,
@@ -1464,8 +1508,9 @@ class GovernanceStore:
         trace_id: Optional[str] = None,
         tenant_id: Optional[str] = None,
         job_id: Optional[str] = None,
+        extra_secrets: Optional[Iterable[str]] = None,
     ) -> AuditEvent:
-        sanitized = redact_dict(details or {})
+        sanitized = redact_dict(details or {}, extra_secrets=extra_secrets)
         evt = AuditEvent(
             event_id=f"evt_{uuid.uuid4().hex[:12]}",
             trace_id=trace_id,

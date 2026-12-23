@@ -123,14 +123,29 @@ class TestV08SecurityGovernance(unittest.TestCase):
                 self.assertFalse(r_bad.json()["allowed"])
                 self.assertTrue(any("unpinned_image_digest" in x for x in r_bad.json()["denial_reasons"]))
 
-                # Pinned digest image allowed on E2B (microvm + supports_egress_policy=True)
-                r_ok = client.post(
+                # Truthful egress check: untrusted_code with DENY_ALL egress rejects providers
+                # whose adapters do not enforce egress policy (e2b reports supports_egress_policy=False)
+                r_no_egress = client.post(
                     "/v1/policy/evaluate",
                     headers=headers,
                     json={
                         "image": "python:3.12-slim@sha256:abcdef1234567890",
                         "vcpu": 2,
                         "untrusted_code": True,
+                    },
+                )
+                self.assertEqual(r_no_egress.status_code, 200)
+                self.assertFalse(r_no_egress.json()["allowed"])
+                self.assertIn("egress_policy_not_enforced_by_provider", r_no_egress.json()["rejected_providers"]["e2b"])
+
+                # Pinned digest image allowed on E2B when microvm isolation is requested without unimplemented egress enforcement
+                r_ok = client.post(
+                    "/v1/policy/evaluate",
+                    headers=headers,
+                    json={
+                        "image": "python:3.12-slim@sha256:abcdef1234567890",
+                        "vcpu": 2,
+                        "min_isolation": "microvm",
                     },
                 )
                 self.assertEqual(r_ok.status_code, 200)

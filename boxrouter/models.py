@@ -656,3 +656,11 @@ class ArtifactRecord(CompatBaseModel):
     size_bytes: int
     sha256: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class NoEligibleProviderError(RuntimeError):
+    """Raised when no provider satisfies the workload constraints or all failovers fail."""
+
+    def __init__(self, message: str, decision: Optional[RouteDecision] = None) -> None:
+        super().__init__(message)
+        self.decision = decision

@@ -15,6 +15,7 @@ from boxrouter.batch_optimizer import BatchCostOptimizer
 from boxrouter.governance import GovernanceStore, TTLReaper
 from boxrouter.models import (
     AuditEvent,
+    NoEligibleProviderError,
     BatchExecutionResult,
     BatchPlan,
     BatchRequest,
@@ -35,16 +36,9 @@ from boxrouter.router import WorkloadAwareRouter
 from boxrouter.scheduler import DurableScheduler
 from boxrouter.sessions import SessionManager
 from boxrouter.vault import SecretVault
-from boxrouter.policy import PolicyEngine
-from boxrouter.finops import FinOpsEngine
-
-
-class NoEligibleProviderError(RuntimeError):
-    """Raised when no provider satisfies the workload constraints or all failovers fail."""
-
-    def __init__(self, message: str, decision: Optional[RouteDecision] = None) -> None:
-        super().__init__(message)
-        self.decision = decision
+from boxrouter.policy import PolicyEngine, PolicyViolationError
+from boxrouter.finops import BudgetExceededError, FinOpsEngine, OverBudgetAction
+from boxrouter.security import redact_text
 
 
 class SandboxSession:
@@ -148,6 +142,7 @@ class BoxRouter:
             self.router = WorkloadAwareRouter(self.registry, finops=self.finops)
             self.batch_optimizer = BatchCostOptimizer(self.registry)
             self._adapters: Dict[str, ProviderAdapter] = {}
+            self._sandbox_secrets: Dict[str, List[str]] = {}
             self._lock = threading.RLock()
 
             for spec in self.registry.list_specs():
@@ -245,14 +240,21 @@ class BoxRouter:
         **kwargs: Any,
     ) -> SandboxSession:
         req = request or SandboxRequest(**kwargs)
-        decision = self.router.route(req)
+
+        # 1. Enforce persisted tenant policy BEFORE routing, capacity reservation, or execution
+        policy_dec = self.policy.enforce(tenant_id=tenant_id, request=req)
+        effective_req = req.model_copy(deep=True)
+        effective_req.allow_providers = list(policy_dec.allowed_providers)
+        effective_req.min_isolation = policy_dec.enforced_min_isolation
+
+        decision = self.router.route(effective_req)
         if not decision.selected_provider:
             self.store.log_event(
                 action="route_failed",
                 tenant_id=tenant_id,
                 status="error",
                 details={
-                    "workload": req.workload.value,
+                    "workload": effective_req.workload.value,
                     "candidates": [c.model_dump() for c in decision.candidates],
                 },
             )
@@ -262,8 +264,8 @@ class BoxRouter:
                 if c.rejection_reasons
             )
             message = (
-                f"No eligible provider found for workload={req.workload.value}, "
-                f"isolation>={req.min_isolation.value}, privacy={req.privacy_zone.value}"
+                f"No eligible provider found for workload={effective_req.workload.value}, "
+                f"isolation>={effective_req.min_isolation.value}, privacy={effective_req.privacy_zone.value}"
             )
             if rejections:
                 message += f" ({rejections})"
@@ -271,12 +273,143 @@ class BoxRouter:
 
         attempt_order = [decision.selected_provider] + decision.fallback_chain
         candidate_map = {c.provider_id: c for c in decision.candidates}
+
+        # 2. Enforce FinOps budget BEFORE reserving capacity or spawning any sandbox
+        primary_cand = candidate_map[decision.selected_provider]
+        budget_res = self.finops.check_budget(
+            tenant_id=tenant_id,
+            estimated_cost_usd=primary_cand.estimated_cost_usd,
+            project_id=effective_req.project_id,
+            agent_id=effective_req.agent_id,
+            provider_id=decision.selected_provider,
+            duration_sec=effective_req.timeout_sec,
+        )
+        if not budget_res.allowed:
+            action = budget_res.action
+            if action == OverBudgetAction.SWITCH_CHEAPER_PROVIDER.value:
+                cheaper_order = sorted(
+                    attempt_order, key=lambda p: candidate_map[p].effective_cost_usd
+                )
+                eligible_cheaper = [
+                    p
+                    for p in cheaper_order
+                    if self.finops.check_budget(
+                        tenant_id=tenant_id,
+                        estimated_cost_usd=candidate_map[p].estimated_cost_usd,
+                        project_id=effective_req.project_id,
+                        agent_id=effective_req.agent_id,
+                        provider_id=p,
+                        duration_sec=effective_req.timeout_sec,
+                    ).allowed
+                ]
+                if eligible_cheaper:
+                    attempt_order = eligible_cheaper
+                    self.store.log_event(
+                        action="budget_switched_provider",
+                        tenant_id=tenant_id,
+                        details={
+                            "original_provider": decision.selected_provider,
+                            "selected_candidates": eligible_cheaper,
+                            "reasons": budget_res.reasons,
+                        },
+                    )
+                else:
+                    self.store.log_event(
+                        action="budget_rejected",
+                        tenant_id=tenant_id,
+                        status="denied",
+                        details={"action": action, "reasons": budget_res.reasons},
+                    )
+                    raise BudgetExceededError(
+                        f"Budget exceeded ({action}): {'; '.join(budget_res.reasons)}",
+                        result=budget_res,
+                        action=action,
+                    )
+            elif action == OverBudgetAction.DOWNGRADE.value:
+                downgraded_req = effective_req.model_copy(deep=True)
+                downgraded_req.vcpu = 1
+                downgraded_req.ram_gb = min(downgraded_req.ram_gb, 0.5)
+                downgraded_req.gpu = None
+                self.policy.enforce(tenant_id=tenant_id, request=downgraded_req)
+                dg_decision = self.router.route(downgraded_req)
+                dg_order = (
+                    [dg_decision.selected_provider] + dg_decision.fallback_chain
+                    if dg_decision.selected_provider
+                    else []
+                )
+                dg_map = {c.provider_id: c for c in dg_decision.candidates}
+                dg_eligible = [
+                    p
+                    for p in sorted(dg_order, key=lambda pid_: dg_map[pid_].effective_cost_usd)
+                    if self.finops.check_budget(
+                        tenant_id=tenant_id,
+                        estimated_cost_usd=dg_map[p].estimated_cost_usd,
+                        project_id=downgraded_req.project_id,
+                        agent_id=downgraded_req.agent_id,
+                        provider_id=p,
+                        duration_sec=downgraded_req.timeout_sec,
+                    ).allowed
+                ]
+                if dg_eligible:
+                    effective_req = downgraded_req
+                    decision = dg_decision
+                    candidate_map = dg_map
+                    attempt_order = dg_eligible
+                    self.store.log_event(
+                        action="budget_downgraded",
+                        tenant_id=tenant_id,
+                        details={
+                            "downgraded_vcpu": effective_req.vcpu,
+                            "downgraded_ram_gb": effective_req.ram_gb,
+                            "selected_candidates": dg_eligible,
+                            "reasons": budget_res.reasons,
+                        },
+                    )
+                else:
+                    self.store.log_event(
+                        action="budget_rejected",
+                        tenant_id=tenant_id,
+                        status="denied",
+                        details={"action": action, "reasons": budget_res.reasons},
+                    )
+                    raise BudgetExceededError(
+                        f"Budget exceeded ({action}): {'; '.join(budget_res.reasons)}",
+                        result=budget_res,
+                        action=action,
+                    )
+            else:
+                self.store.log_event(
+                    action="budget_rejected",
+                    tenant_id=tenant_id,
+                    status="denied",
+                    details={"action": action, "reasons": budget_res.reasons},
+                )
+                raise BudgetExceededError(
+                    f"Budget exceeded ({action}): {'; '.join(budget_res.reasons)}",
+                    result=budget_res,
+                    action=action,
+                )
+
+        req = effective_req
         errors: List[str] = []
 
         for pid in attempt_order:
             cand = candidate_map[pid]
             spec = self.registry.get_spec(pid)
             adapter = self._adapters[pid]
+
+            # Re-verify budget for failover candidate before reserving capacity
+            cand_budget = self.finops.check_budget(
+                tenant_id=tenant_id,
+                estimated_cost_usd=cand.estimated_cost_usd,
+                project_id=req.project_id,
+                agent_id=req.agent_id,
+                provider_id=pid,
+                duration_sec=req.timeout_sec,
+            )
+            if not cand_budget.allowed:
+                errors.append(f"{pid}: budget exceeded ({'; '.join(cand_budget.reasons)})")
+                continue
 
             lease_id = self.registry.reserve_capacity(
                 pid, cand.estimated_cost_usd, cand.uses_free_tier, ttl_sec=max(60, req.timeout_sec + 30)
@@ -286,10 +419,13 @@ class BoxRouter:
                 continue
 
             t0 = time.perf_counter()
+            raw_secrets: List[str] = []
             try:
                 spawn_req = req
                 if req.secret_refs:
-                    resolved_env, _ = self.vault.resolve_for_execution(tenant_id, req.secret_refs, workspace_id=req.workspace_id)
+                    resolved_env, raw_secrets = self.vault.resolve_for_execution(
+                        tenant_id, req.secret_refs, workspace_id=req.workspace_id
+                    )
                     spawn_req = req.model_copy(deep=True)
                     spawn_req.env_vars = {**req.env_vars, **resolved_env}
                 native_id = adapter.spawn(spawn_req)
@@ -306,6 +442,9 @@ class BoxRouter:
 
                 now = datetime.now(timezone.utc)
                 sandbox_id = f"sbx_{uuid.uuid4().hex[:12]}"
+                if raw_secrets:
+                    with self._lock:
+                        self._sandbox_secrets[sandbox_id] = list(raw_secrets)
                 self.store.bind_lease_sandbox(lease_id, sandbox_id)
 
                 record = SandboxRecord(
@@ -378,13 +517,15 @@ class BoxRouter:
                     cost_usd=0.0,
                     succeeded=False,
                 )
-                errors.append(f"{pid}: {exc}")
+                safe_err = redact_text(str(exc), extra_secrets=raw_secrets)
+                errors.append(f"{pid}: {safe_err}")
                 self.store.log_event(
                     action="spawn_failover",
                     tenant_id=tenant_id,
                     provider_id=pid,
                     status="error",
-                    details={"error": str(exc)},
+                    details={"error": safe_err},
+                    extra_secrets=raw_secrets,
                 )
 
         raise NoEligibleProviderError(
@@ -410,6 +551,15 @@ class BoxRouter:
             raise AdapterError(f"Sandbox '{sandbox_id}' is in state '{rec.state.value}', not running")
         adapter = self._adapters[rec.provider_id]
         result = adapter.exec(rec.provider_sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
+        with self._lock:
+            raw_secrets = list(self._sandbox_secrets.get(sandbox_id, ()))
+        if raw_secrets:
+            result = result.model_copy(
+                update={
+                    "stdout": redact_text(result.stdout, extra_secrets=raw_secrets),
+                    "stderr": redact_text(result.stderr, extra_secrets=raw_secrets),
+                }
+            )
         self.store.log_event(
             action="exec",
             tenant_id=rec.tenant_id,
@@ -417,7 +567,11 @@ class BoxRouter:
             provider_id=rec.provider_id,
             status="ok" if result.exit_code == 0 else ("timed_out" if result.exit_code == 124 else "nonzero_exit"),
             latency_ms=result.duration_ms,
-            details={"command": command[:200], "exit_code": result.exit_code},
+            details={
+                "command": redact_text(command[:200], extra_secrets=raw_secrets),
+                "exit_code": result.exit_code,
+            },
+            extra_secrets=raw_secrets,
         )
         return result
 
@@ -501,6 +655,7 @@ class BoxRouter:
                     used_free_tier=rec.uses_free_tier,
                     sandbox_id=sandbox_id,
                 )
+                self._sandbox_secrets.pop(sandbox_id, None)
                 self.store.log_event(
                     action="terminate",
                     tenant_id=rec.tenant_id,
@@ -533,4 +688,5 @@ class BoxRouter:
                 self.terminate(rec.sandbox_id, reason="router_shutdown")
             except Exception:
                 pass
+        self._sandbox_secrets.clear()
         self.store.close()

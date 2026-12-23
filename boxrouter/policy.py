@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 from pydantic import Field
 
 from boxrouter.models import (
+    NoEligibleProviderError,
     ISOLATION_RANK,
     CompatBaseModel,
     IsolationLevel,
@@ -65,10 +66,12 @@ class EgressDecision(CompatBaseModel):
 
 def evaluate_egress(policy: EgressPolicy, target_host: str, target_port: int = 443) -> EgressDecision:
     """
-    Deterministic Egress / SSRF Policy Evaluator (v0.8).
+    Advisory Egress / SSRF Policy Evaluator.
 
-    Always blocks cloud metadata endpoints (AWS/GCP/Azure IMDS) and RFC1918/link-local
-    private networks when `block_metadata_and_private=True`.
+    Evaluates whether a target host/port would be allowed under the given policy
+    (denying cloud metadata endpoints and RFC1918/link-local private networks when
+    `block_metadata_and_private=True`). This evaluator is advisory only and does
+    NOT intercept or block live network traffic on its own.
     """
     host = target_host.strip().lower()
     if policy.block_metadata_and_private:
@@ -177,13 +180,21 @@ class PolicyDecision(CompatBaseModel):
     explanation: str = ""
 
 
+class PolicyViolationError(NoEligibleProviderError):
+    """Raised when tenant security or governance policy rejects a request before execution."""
+
+    def __init__(self, message: str, policy_decision: Optional[PolicyDecision] = None) -> None:
+        super().__init__(message, decision=None)
+        self.policy_decision = policy_decision
+
+
 class PolicyEngine:
     """
-    Unified Versioned Security & Governance Policy Engine (v0.8).
+    Unified Versioned Security & Governance Policy Engine.
 
-    Evaluates tenant quotas, image-digest pinning, isolation floor, untrusted-code
-    rules, and egress enforcement truthfully before routing/execution, with Dry-Run
-    Explain parity (`evaluate()`).
+    Persists tenant policy rules in SQLite and enforces tenant quotas, image-digest
+    pinning, isolation floor, untrusted-code rules, and truthful provider capability
+    checks before routing and execution, with dry-run parity via `evaluate()`.
     """
 
     def __init__(self, router: "BoxRouter") -> None:
@@ -194,6 +205,7 @@ class PolicyEngine:
     def set_tenant_policy(self, tenant_id: str, rule: TenantPolicyRule) -> TenantPolicyRule:
         with self._lock:
             self._rules[tenant_id] = rule
+            self._router.store.save_tenant_policy(tenant_id, rule.model_dump_json())
         self._router.store.log_event(
             action="policy_updated",
             tenant_id=tenant_id,
@@ -203,7 +215,24 @@ class PolicyEngine:
 
     def get_tenant_policy(self, tenant_id: str) -> TenantPolicyRule:
         with self._lock:
+            raw = self._router.store.load_tenant_policy(tenant_id)
+            if raw is not None:
+                rule = TenantPolicyRule.model_validate_json(raw)
+                self._rules[tenant_id] = rule
+                return rule
             return self._rules.get(tenant_id, TenantPolicyRule())
+
+    def enforce(
+        self,
+        tenant_id: str,
+        request: SandboxRequest,
+        egress_override: Optional[EgressPolicy] = None,
+    ) -> PolicyDecision:
+        """Evaluate tenant policy and raise PolicyViolationError if execution is denied."""
+        decision = self.evaluate(tenant_id=tenant_id, request=request, egress_override=egress_override)
+        if not decision.allowed:
+            raise PolicyViolationError(decision.explanation, policy_decision=decision)
+        return decision
 
     def evaluate(
         self,

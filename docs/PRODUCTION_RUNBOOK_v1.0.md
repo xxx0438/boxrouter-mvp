@@ -1,9 +1,9 @@
-# BoxRouter v1.0 Production Operations, Backup, Rollback & SLO Runbook
+# BoxRouter v1.0 Single-Node Operations, Backup, Rollback & SLO Runbook
 
 ## 1. Deployment Modes
 
 - **Single-node / Dev (`all-in-one`)**: `boxrouter serve --mode all-in-one --db-path /data/boxrouter.db` runs FastAPI plus embedded bounded workers.
-- **Production Split (`api` + `worker`)**: Deploy `boxrouter-api` (`--mode api`) alongside dedicated `boxrouter-worker` replicas (`boxrouter worker --workers 8`), backed by a shared WAL SQLite database on one host. The PostgreSQL coordination store exists as a library module, but the server and worker runtime do not use it; setting `BOXROUTER_DATABASE_URL` makes startup fail rather than silently using SQLite.
+- **Single-Host Split (`api` + `worker`)**: Run `boxrouter-api` (`--mode api`) alongside a `boxrouter-worker` process (`boxrouter worker --workers 8`) backed by a shared WAL SQLite database on one host. The runtime is single-node SQLite only; `PostgresCoordinationStore` is an unwired library module, and setting `BOXROUTER_DATABASE_URL` fails startup rather than silently using SQLite.
 - **Readiness Semantics**: `GET /ready` returns HTTP `200` only when the database is reachable and at least one worker heartbeat is fresh (`<= 30s`); otherwise returns HTTP `503`.
 
 ## 2. Pre-Flight & Pre-Upgrade Diagnostics
@@ -26,11 +26,8 @@ Verify `doctor.healthy == true`, zero missing schema tables, and expected provid
 sqlite3 /data/boxrouter_control_plane.db ".backup '/backups/boxrouter_$(date +%Y%m%d_%H%M%S).db'"
 ```
 
-### PostgreSQL Backup & Restore
-```bash
-pg_dump -Fc "$BOXROUTER_DATABASE_URL" > /backups/boxrouter_pg.dump
-pg_restore --clean --if-exists -d "$BOXROUTER_DATABASE_URL" /backups/boxrouter_pg.dump
-```
+### PostgreSQL Status
+PostgreSQL is **not** wired into the runtime control plane yet, and `BOXROUTER_DATABASE_URL` refuses startup. Do not deploy multi-host PostgreSQL until full `GovernanceStore` persistence is implemented and tested against a real PostgreSQL instance.
 
 ### SQLite to PostgreSQL Migration
 `boxrouter.storage.migrator.export_sqlite_snapshot(sqlite_path, output_json_path)` exports tables with row counts, and `verify_migration_counts` compares manifests. There is no automated import into PostgreSQL, and the runtime does not serve traffic from PostgreSQL.

@@ -13,6 +13,7 @@ from boxrouter.models import (
     BatchRequest,
     CostSource,
     InvocationMode,
+    IsolationLevel,
     JobRecord,
     JobStatus,
     SandboxRequest,
@@ -99,7 +100,52 @@ class DurableScheduler:
             if existing is not None:
                 return existing
 
-        plan = self._router.plan_batch(request, allow_queued_overflow=True)
+        # Enforce persisted tenant policy on every task group BEFORE planning/enqueuing
+        from boxrouter.finops import BudgetExceededError, OverBudgetAction
+
+        enforced_request = request.model_copy(deep=True)
+        for group in enforced_request.groups:
+            group_req = SandboxRequest(
+                task_type=group.task_type,
+                vcpu=group.vcpu or 1,
+                ram_gb=group.ram_gb or 1.0,
+                gpu=group.gpu,
+                image=group.image,
+                timeout_sec=max(10, group.avg_active_sec + group.avg_idle_sec),
+                min_isolation=group.min_isolation or IsolationLevel.PROCESS,
+                privacy_zone=group.privacy_zone,
+                workspace_id=group.workspace_id,
+                allow_providers=group.allow_providers,
+                deny_providers=list(group.deny_providers),
+            )
+            pol_dec = self._router.policy.enforce(tenant_id=tenant_id, request=group_req)
+            group.allow_providers = list(pol_dec.allowed_providers)
+            group.min_isolation = pol_dec.enforced_min_isolation
+
+        plan = self._router.plan_batch(enforced_request, allow_queued_overflow=True)
+
+        # Enforce FinOps budget before creating durable job tasks
+        budget_res = self._router.finops.check_budget(
+            tenant_id=tenant_id,
+            estimated_cost_usd=plan.optimized_effective_cost_usd,
+            duration_sec=enforced_request.deadline_sec or 0,
+        )
+        if not budget_res.allowed and budget_res.action in (
+            OverBudgetAction.REJECT.value,
+            OverBudgetAction.MANUAL_APPROVAL.value,
+        ):
+            self._router.store.log_event(
+                action="budget_rejected",
+                tenant_id=tenant_id,
+                status="denied",
+                details={"action": budget_res.action, "reasons": budget_res.reasons},
+            )
+            raise BudgetExceededError(
+                f"Budget exceeded ({budget_res.action}): {'; '.join(budget_res.reasons)}",
+                result=budget_res,
+                action=budget_res.action,
+            )
+        request = enforced_request
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
         job_id = f"job_{uuid.uuid4().hex[:12]}"

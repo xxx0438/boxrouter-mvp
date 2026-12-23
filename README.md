@@ -1,19 +1,19 @@
 # BoxRouter v0.8 — Security & Runtime Governance
 
-BoxRouter v0.8 introduces team-grade runtime security governance: an encrypted **Secret Vault** with zero-leak runtime injection, a deterministic **Network Egress & SSRF Policy** evaluator blocking cloud metadata & private networks, a unified versioned **Policy Engine** with Dry-Run/Explain parity, image-digest pinning, and immutable tenant-scoped audit export.
+BoxRouter includes runtime security governance on single-node SQLite: an encrypted **Secret Vault** that redacts exact injected secret values from command output and audit logs, an **advisory Network Egress & SSRF Policy** evaluator (does not intercept live traffic), a persistent **Policy Engine** enforced before execution with Dry-Run/Explain parity, image-digest pinning, and SQLite append-only trigger-protected audit export.
 
 ## What's New in v0.8
 
 - **Secret Vault & Runtime Injection (`boxrouter/vault.py`, `/v1/secrets`)**:
   - Encrypts secret values at rest with HMAC-SHA256 authenticated keystream; `jobs`, `tasks`, `sandboxes`, and `audit_events` store only `secret_refs` — never plaintext credentials.
   - Supports tenant/project/workspace scoping, version rotation, expiration, and immediate revocation (`/v1/secrets/{id}/revoke`).
-- **Network Egress & SSRF Policy (`boxrouter/policy.py`, `/v1/policy/egress/check`)**:
-  - Defaults to `deny_all` for untrusted/sensitive tasks; supports domain, CIDR, and port allowlists.
-  - Explicitly blocks cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254`) and RFC1918/loopback private ranges against SSRF.
-  - Truthfully checks `supports_egress_policy` on provider specs before claiming egress enforcement.
-- **Unified Policy Engine & Audit Export (`boxrouter/policy.py`, `/v1/policy/evaluate`, `/v1/audit/export`)**:
-  - Evaluates tenant resource ceilings, `@sha256:` image-digest pinning, isolation floors, untrusted-code policy, and egress rules in one explainable `PolicyDecision`.
-  - Append-only security audit trail covering secret creation/resolution/revocation, policy updates/denials, and egress blocks.
+- **Advisory Network Egress & SSRF Policy (`boxrouter/policy.py`, `/v1/policy/egress/check`)**:
+  - Evaluates `deny_all`, `allowlist`, and `unrestricted` rules and flags cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254`) and RFC1918/loopback private ranges.
+  - Advisory only: `/v1/policy/egress/check` returns policy decisions (`advisory_only: true, enforced_on_network: false`) and does **not** intercept or block live network traffic.
+  - All bundled provider entries report `supports_egress_policy: false` until their adapters actually enforce egress rules.
+- **Persistent Policy Engine & Audit Export (`boxrouter/policy.py`, `/v1/policy/tenant`, `/v1/policy/evaluate`, `/v1/audit/export`)**:
+  - Persists tenant rules in SQLite and enforces resource ceilings, `@sha256:` image-digest pinning, isolation floors, untrusted-code rules, and denied providers before real execution (sandboxes, jobs, batch execute, sessions, and MCP `run_in_sandbox`).
+  - SQLite `BEFORE UPDATE` / `BEFORE DELETE` triggers protect `audit_events` from in-database modification or deletion.
 
 ## Quickstart
 
@@ -29,7 +29,7 @@ pip install -e .
 python3 -m unittest discover -s tests -v
 ```
 
-Optional provider SDKs and PostgreSQL support are extras: `pip install -e ".[all]"`.
+Optional provider SDKs and PostgreSQL driver extras: `pip install -e ".[all]"` (note: runtime persistence is single-node SQLite only; PostgreSQL is not wired into the runtime).
 If the Docker CLI or daemon is unavailable, `docker_local` is reported unhealthy and
 is not selected by the router. Cloud providers without API keys only run locally when
 simulation is explicitly enabled (`--simulate-cloud` / `allow_simulated_cloud=True`).
@@ -42,10 +42,10 @@ simulation is explicitly enabled (`--simulate-cloud` / `allow_simulated_cloud=Tr
 - **Data-Driven Per-Task-Type Routing**: Blends observed per-`(provider_id, task_type)` cold-start, queue wait, success rate, and cost using Empirical-Bayes confidence weighting + low-sample exploration protection, user-configurable strategies (`balanced`, `cost_first`, `latency_first`, `reliability_first`, `local_first`), and human-readable `RouteDecision.explanation`.
 - **FinOps Dashboard & API**: `GET /v1/finops/dashboard`, `POST /v1/finops/usage/import`, `GET /v1/finops/discrepancies`, `POST /v1/finops/budgets`, `POST /v1/finops/budgets/check`, and `GET /v1/finops/routing-report`.
 
-## v1.0 — Production Release
+## v1.0 — Single-Node SQLite Control Plane
 
 - **Stable `/v1` API & OpenAPI**: Version `1.0.0` OpenAPI export (`boxrouter export-openapi`), `X-Request-Id` & `X-BoxRouter-Version` headers, and `/v1/slo` + `/v1/admin/doctor` operational endpoints.
-- **Standard Deployment Packaging**: Production multi-role `Dockerfile` (`api` / `worker` / `all-in-one`), `docker-compose.yml` (API + Worker sharing one SQLite volume; PostgreSQL is not used by the runtime), Kubernetes manifest (`deploy/k8s/boxrouter.yaml`), and `docs/PRODUCTION_RUNBOOK_v1.0.md`.
+- **Single-Node Deployment Packaging**: Multi-role `Dockerfile` (`api` / `worker` / `all-in-one`), `docker-compose.yml` (API + Worker sharing one SQLite volume; PostgreSQL is not used by the runtime), single-replica Kubernetes manifest (`deploy/k8s/boxrouter.yaml`), and `docs/PRODUCTION_RUNBOOK_v1.0.md`. Not ready for multi-host or commercial production deployment.
 - **Pre-Flight Diagnostic CLI**: `boxrouter doctor`, `boxrouter check-config`, and `boxrouter check-credentials`.
 - **Provider Maturity Tiering & Unified Adapter Contract Tests**: Explicit `ga` / `preview` / `experimental` tiers in `config/providers.yaml` and unified contract test suite covering spawn/exec/file/batch/snapshot/error classification.
 

@@ -15,6 +15,7 @@ EXPORT_TABLES = [
     "provider_spend",
     "cost_ledger",
     "audit_events",
+    "tenant_policies",
 ]
 
 

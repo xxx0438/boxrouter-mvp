@@ -17,10 +17,22 @@ BoxRouter v0.8 introduces team-grade runtime security governance: an encrypted *
 
 ## Quickstart
 
+Requires Python 3.11 or newer. Runtime dependencies (`pydantic`, `pyyaml`, `httpx`,
+`fastapi`, `uvicorn`, `click`) are declared in `pyproject.toml` and installed by `pip install -e .`.
+The test suite imports FastAPI's `TestClient`, so it will fail with import errors if the
+package has not been installed.
+
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -e .
 python3 -m unittest discover -s tests -v
 ```
+
+Optional provider SDKs and PostgreSQL support are extras: `pip install -e ".[all]"`.
+If the Docker CLI or daemon is unavailable, `docker_local` is reported unhealthy and
+is not selected by the router. Cloud providers without API keys only run locally when
+simulation is explicitly enabled (`--simulate-cloud` / `allow_simulated_cloud=True`).
 
 ## v0.9 — FinOps & Intelligent Routing
 

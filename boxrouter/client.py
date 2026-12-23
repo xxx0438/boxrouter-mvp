@@ -235,11 +235,18 @@ class BoxRouter:
                     "candidates": [c.model_dump() for c in decision.candidates],
                 },
             )
-            raise NoEligibleProviderError(
-                f"No eligible provider found for workload={req.workload.value}, "
-                f"isolation>={req.min_isolation.value}, privacy={req.privacy_zone.value}",
-                decision=decision,
+            rejections = "; ".join(
+                f"{c.provider_id}: {', '.join(c.rejection_reasons)}"
+                for c in decision.candidates
+                if c.rejection_reasons
             )
+            message = (
+                f"No eligible provider found for workload={req.workload.value}, "
+                f"isolation>={req.min_isolation.value}, privacy={req.privacy_zone.value}"
+            )
+            if rejections:
+                message += f" ({rejections})"
+            raise NoEligibleProviderError(message, decision=decision)
 
         attempt_order = [decision.selected_provider] + decision.fallback_chain
         candidate_map = {c.provider_id: c for c in decision.candidates}

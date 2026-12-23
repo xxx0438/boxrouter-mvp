@@ -447,10 +447,13 @@ class DurableScheduler:
 
         except Exception as exc:
             err_str = str(exc)
-            if "concurrency_saturated" in err_str or "capacity reservation" in err_str or "No eligible provider" in err_str:
-                if task.attempt <= task.max_retries + 2:
-                    self._requeue_for_capacity(task, err_str)
-                    return
+            if self._is_capacity_wait(exc, err_str):
+                # Provider capacity is temporarily busy (e.g. more parallel tasks than
+                # max_concurrent). This is back-pressure, not a task failure, so keep
+                # re-queueing until a slot frees up or the job deadline expires,
+                # instead of exhausting the failure retry budget after a few short waits.
+                self._requeue_for_capacity(task, err_str)
+                return
 
             classified = classify_error(exc)
             if classified.action == RetryAction.NO_RETRY:
@@ -504,6 +507,22 @@ class DurableScheduler:
                     failure_category="retry_exhausted",
                     final_error=err_str,
                 )
+
+    @staticmethod
+    def _is_capacity_wait(exc: Exception, err_str: str) -> bool:
+        """True when the error means 'try again once capacity frees', not a real failure."""
+        if "concurrency_saturated" in err_str or "capacity reservation" in err_str or "provider_quota_busy" in err_str:
+            return True
+        decision = getattr(exc, "decision", None)
+        if decision is not None and getattr(decision, "selected_provider", None) is None:
+            # Only a capacity wait if some candidate is blocked solely by concurrency;
+            # candidates rejected for isolation/policy reasons will not free up later.
+            if any(
+                c.rejection_reasons and all(r.startswith("concurrency_saturated") for r in c.rejection_reasons)
+                for c in decision.candidates
+            ):
+                return True
+        return False
 
     def _requeue_for_capacity(self, task: TaskRecord, reason: str) -> None:
         next_retry = datetime.now(timezone.utc) + timedelta(milliseconds=40 + random.randint(0, 30))

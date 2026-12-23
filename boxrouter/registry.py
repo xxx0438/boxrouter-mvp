@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -39,6 +42,9 @@ class ProviderRegistry:
         self._owner_id = owner_id
         self._allow_simulated_cloud = allow_simulated_cloud
         self._cb_threshold = circuit_breaker_threshold
+        # Cached runtime probe for docker adapters: (checked_at_monotonic, available)
+        self._docker_probe: Optional[tuple[float, bool]] = None
+        self._docker_probe_ttl_sec = 30.0
         self._cb_cooldown_sec = circuit_breaker_cooldown_sec
 
         if providers is not None:
@@ -118,7 +124,38 @@ class ProviderRegistry:
                 specs = [s for s in specs if s.enabled]
             return specs
 
+    def docker_runtime_available(self) -> bool:
+        """Return whether the local Docker CLI and daemon are usable (cached briefly).
+
+        docker_local is enabled in the default catalog, but on hosts without a
+        working Docker daemon every spawn fails. Reporting it unavailable keeps the
+        router from selecting it (or listing it as a fallback) when it cannot run.
+        """
+        now = time.monotonic()
+        with self._lock:
+            cached = self._docker_probe
+            if cached is not None and now - cached[0] < self._docker_probe_ttl_sec:
+                return cached[1]
+        ok = False
+        if shutil.which("docker"):
+            try:
+                proc = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=5)
+                ok = proc.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+        with self._lock:
+            self._docker_probe = (now, ok)
+        return ok
+
     def is_available(self, provider_id: str) -> bool:
+        with self._lock:
+            spec = self._specs.get(provider_id)
+            state = self._states.get(provider_id)
+            if not spec or not spec.enabled or not state:
+                return False
+            needs_docker_probe = spec.adapter == "docker"
+        if needs_docker_probe and not self.docker_runtime_available():
+            return False
         with self._lock:
             spec = self._specs.get(provider_id)
             state = self._states.get(provider_id)

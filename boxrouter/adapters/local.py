@@ -165,7 +165,11 @@ class LocalProcessAdapter(ProviderAdapter):
                     raise AdapterError(f"Unsafe tar member blocked: {member.name}")
                 if member.issym() or member.islnk():
                     raise AdapterError(f"Symlink in snapshot archive blocked: {member.name}")
-            tar.extractall(path=root_resolved)
+            if hasattr(tarfile, "data_filter"):
+                # Python 3.12+ (and backports): use the safe 'data' extraction filter.
+                tar.extractall(path=root_resolved, filter="data")
+            else:
+                tar.extractall(path=root_resolved)
 
     def reconnect(self, provider_sandbox_id: str) -> bool:
         ws = (self._base_dir / provider_sandbox_id).resolve()

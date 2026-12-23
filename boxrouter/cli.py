@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+import os
 from pathlib import Path
 
 import json
@@ -149,23 +151,28 @@ def providers() -> None:
 @click.option("--host", default="127.0.0.1")
 @click.option("--port", type=int, default=8080)
 @click.option("--mode", type=click.Choice(["all-in-one", "api"]), default="all-in-one")
-@click.option("--db-path", default="boxrouter_control_plane.db")
+@click.option("--db-path", default=None, help="SQLite path (defaults to $BOXROUTER_DB_PATH or boxrouter_control_plane.db).")
 def serve(host: str, port: int, mode: str, db_path: str) -> None:
     """Start the BoxRouter Control Plane server (`all-in-one` starts embedded workers; `api` expects separate `boxrouter worker`)."""
     import uvicorn
     from boxrouter.server import create_app
 
-    uvicorn.run(create_app(db_path=db_path, run_mode=mode), host=host, port=port)
+    uvicorn.run(
+        create_app(db_path=db_path or os.environ.get("BOXROUTER_DB_PATH"), run_mode=mode),
+        host=host,
+        port=port,
+    )
 
 
 @main.command()
-@click.option("--db-path", default="boxrouter_control_plane.db")
+@click.option("--db-path", default=None, help="SQLite path (defaults to $BOXROUTER_DB_PATH or boxrouter_control_plane.db).")
 @click.option("--workers", type=int, default=4, help="Number of bounded worker threads.")
 @click.option("--poll-interval", type=float, default=0.05, help="Queue poll interval in seconds.")
 @click.option("--providers", default="", help="Comma-separated provider tags this worker handles (empty=all).")
 @click.option("--simulate-cloud/--live-cloud", default=False)
 def worker(db_path: str, workers: int, poll_interval: float, providers: str, simulate_cloud: bool) -> None:
     """Start a standalone BoxRouter Worker process consuming durable `/v1/jobs`."""
+    db_path = db_path or os.environ.get("BOXROUTER_DB_PATH", "boxrouter_control_plane.db")
     router = BoxRouter(
         db_path=db_path,
         allow_simulated_cloud=simulate_cloud,

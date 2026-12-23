@@ -19,7 +19,7 @@ def main() -> None:
             groups=[
                 BatchTaskGroup(
                     group_id="parallel_wave",
-                    task_type=TaskType.UNTRUSTED_CODE_EVAL,
+                    task_type=TaskType.LIGHTWEIGHT_SCRIPT,
                     count=12,
                     avg_active_sec=5,
                     commands=[f"sleep 0.25 && echo task_{i}_done" for i in range(12)],

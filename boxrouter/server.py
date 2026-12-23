@@ -2,6 +2,7 @@ from __future__ import annotations
 import uuid
 
 import base64
+import binascii
 import os
 import threading
 import time
@@ -12,6 +13,7 @@ from boxrouter.finops import OverBudgetAction
 from boxrouter.diagnostics import run_doctor, slo_snapshot
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
+from starlette.requests import Request
 from pydantic import BaseModel
 
 from boxrouter.adapters.base import AdapterError
@@ -19,6 +21,7 @@ from boxrouter.client import BoxRouter, NoEligibleProviderError
 from boxrouter.models import BatchRequest, SandboxRequest, SandboxState, TaskStatus
 from boxrouter.policy import EgressPolicy, TenantPolicyRule, evaluate_egress
 from boxrouter.security import APIKeyManager, AuthPrincipal, redact_text
+from boxrouter.vault import is_production_env
 
 
 class ExecPayload(BaseModel):
@@ -182,26 +185,33 @@ def create_app(
             start_background_workers=False,
         )
 
-    km = key_manager or APIKeyManager(api_keys if api_keys is not None else _parse_api_keys_env())
+    resolved_keys = api_keys if api_keys is not None else _parse_api_keys_env()
+    if key_manager is None and is_production_env() and not resolved_keys:
+        raise RuntimeError(
+            "BOXROUTER_API_KEYS must configure at least one API key when BOXROUTER_ENV=production; "
+            "refusing to start an API with no configured credentials."
+        )
+    km = key_manager or APIKeyManager(resolved_keys)
     limiter = TenantRateLimiter(max_requests_per_min=max_requests_per_min)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if resolved_mode == "all-in-one":
+            app.state.router.scheduler.recover_on_startup()
+            app.state.router.scheduler.start_workers()
+        try:
+            yield
+        finally:
+            if resolved_mode == "all-in-one":
+                app.state.router.scheduler.stop_workers()
+                app.state.router.warm_pool.drain()
 
     app = FastAPI(
         title="BoxRouter Control Plane",
         version="1.0.0",
         description="Provider-neutral Agent Sandbox Control Plane (v0.5: tenant-isolated Warm Pool, runnable API/Worker modes, RBAC).",
+        lifespan=lifespan,
     )
-
-    @app.on_event("startup")
-    def _on_startup() -> None:
-        if resolved_mode == "all-in-one":
-            app.state.router.scheduler.recover_on_startup()
-            app.state.router.scheduler.start_workers()
-
-    @app.on_event("shutdown")
-    def _on_shutdown() -> None:
-        if resolved_mode == "all-in-one":
-            app.state.router.scheduler.stop_workers()
-            app.state.router.warm_pool.drain()
 
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next: Any):
@@ -243,7 +253,7 @@ def create_app(
     def health() -> Dict[str, Any]:
         return {
             "status": "ok",
-            "version": "0.8.0",
+            "version": "1.0.0",
             "run_mode": app.state.run_mode,
             "simulation_enabled": app.state.router.allow_simulated_cloud,
         }
@@ -433,7 +443,10 @@ def create_app(
                 raise HTTPException(status_code=403, detail="Forbidden")
             raise HTTPException(status_code=404, detail="Sandbox not found")
         try:
-            raw = base64.b64decode(payload.content_b64)
+            try:
+                raw = base64.b64decode(payload.content_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="content_b64 is not valid base64") from exc
             app.state.router.upload_file(sandbox_id, payload.path, raw)
             return {"status": "uploaded", "path": payload.path, "bytes": len(raw)}
         except AdapterError as exc:
@@ -638,6 +651,8 @@ def create_app(
     def put_secret(
         payload: PutSecretPayload, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
+        if not payload.name.strip():
+            raise HTTPException(status_code=400, detail="Secret name must not be empty")
         meta = app.state.router.vault.put_secret(
             tenant_id=principal.tenant_id,
             name=payload.name,
@@ -706,8 +721,14 @@ def create_app(
 
     @app.post("/v1/finops/usage/import")
     def finops_import_usage(
-        payload: UsageImportPayload, principal: AuthPrincipal = Depends(require_principal)
+        payload: UsageImportPayload, principal: AuthPrincipal = Depends(require_admin)
     ) -> Dict[str, Any]:
+        # Usage imports reconcile provider billing across all tenants, so they are admin-only.
+        if payload.adapter_format.lower() not in ("e2b", "e2b_cloud", "daytona", "daytona_cloud", "csv", "generic_csv", "generic"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown adapter_format '{payload.adapter_format}'; expected e2b, daytona, or csv",
+            )
         return app.state.router.finops.import_provider_usage(
             adapter_format=payload.adapter_format,
             payload=payload.payload,
@@ -728,6 +749,17 @@ def create_app(
     def finops_set_budget(
         payload: SetBudgetPayload, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
+        for field in (
+            "daily_limit_usd",
+            "monthly_limit_usd",
+            "max_concurrent",
+            "max_duration_sec",
+            "max_gpu_hours_daily",
+            "max_daily_tasks",
+        ):
+            value = getattr(payload, field)
+            if value is not None and value < 0:
+                raise HTTPException(status_code=400, detail=f"{field} must be >= 0")
         rule = app.state.router.finops.set_budget(
             tenant_id=principal.tenant_id,
             project_id=payload.project_id,
@@ -791,6 +823,10 @@ def create_app(
     def admin_create_key(
         payload: CreateKeyPayload, admin: AuthPrincipal = Depends(require_admin)
     ) -> Dict[str, Any]:
+        if payload.role not in ("tenant", "admin"):
+            raise HTTPException(status_code=400, detail="role must be 'tenant' or 'admin'")
+        if not payload.tenant_id.strip():
+            raise HTTPException(status_code=400, detail="tenant_id must not be empty")
         raw_key, rec = app.state.key_manager.create_key(
             tenant_id=payload.tenant_id, role=payload.role, ttl_sec=payload.ttl_sec
         )

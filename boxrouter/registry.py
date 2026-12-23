@@ -13,7 +13,11 @@ import yaml
 from boxrouter.governance import GovernanceStore
 from boxrouter.models import IsolationLevel, ProviderRuntimeState, ProviderSpec
 
-DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent.parent / "config" / "providers.yaml"
+# Source checkout / container layout keeps the editable catalog in <repo>/config/.
+# Installed wheels ship a copy inside the package (boxrouter/providers.yaml).
+_REPO_CATALOG_PATH = Path(__file__).resolve().parent.parent / "config" / "providers.yaml"
+_PACKAGED_CATALOG_PATH = Path(__file__).resolve().parent / "providers.yaml"
+DEFAULT_CATALOG_PATH = _REPO_CATALOG_PATH if _REPO_CATALOG_PATH.exists() else _PACKAGED_CATALOG_PATH
 
 
 class ProviderRegistry:
@@ -52,8 +56,9 @@ class ProviderRegistry:
                 self.register(spec)
         else:
             path = catalog_path or DEFAULT_CATALOG_PATH
-            if path.exists():
-                self.load_yaml(path)
+            if not path.exists():
+                raise FileNotFoundError(f"Provider catalog not found: {path}")
+            self.load_yaml(path)
 
     def attach_store(self, store: GovernanceStore) -> None:
         with self._lock:

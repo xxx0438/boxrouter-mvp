@@ -31,3 +31,6 @@ boxrouter = "boxrouter.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["boxrouter*"]
+
+[tool.setuptools.package-data]
+boxrouter = ["providers.yaml"]

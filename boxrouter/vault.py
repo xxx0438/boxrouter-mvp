@@ -15,6 +15,21 @@ if TYPE_CHECKING:
     from boxrouter.client import BoxRouter
 
 
+
+DEV_VAULT_MASTER_KEY = "boxrouter-dev-vault-key-change-me"
+_PRODUCTION_ENV_VALUES = {"production", "prod"}
+
+
+class VaultConfigurationError(RuntimeError):
+    """Raised when the secret vault is not safely configured for the selected environment."""
+
+
+def is_production_env() -> bool:
+    """True when BOXROUTER_ENV (or BOXROUTER_ENVIRONMENT) is 'production' or 'prod'."""
+    value = os.environ.get("BOXROUTER_ENV") or os.environ.get("BOXROUTER_ENVIRONMENT") or ""
+    return value.strip().lower() in _PRODUCTION_ENV_VALUES
+
+
 class SecretMetadata(CompatBaseModel):
     secret_id: str
     tenant_id: str
@@ -40,7 +55,16 @@ class SecretVault:
 
     def __init__(self, router: "BoxRouter", master_key: Optional[str] = None) -> None:
         self._router = router
-        raw_key = master_key or os.environ.get("BOXROUTER_VAULT_MASTER_KEY") or "boxrouter-dev-vault-key-change-me"
+        raw_key = master_key or os.environ.get("BOXROUTER_VAULT_MASTER_KEY") or ""
+        raw_key = raw_key.strip()
+        if is_production_env():
+            if not raw_key or raw_key == DEV_VAULT_MASTER_KEY:
+                raise VaultConfigurationError(
+                    "BOXROUTER_VAULT_MASTER_KEY must be set to a non-default secret when "
+                    "BOXROUTER_ENV=production; refusing to start the secret vault with the development key."
+                )
+        if not raw_key:
+            raw_key = DEV_VAULT_MASTER_KEY
         self._enc_key = hashlib.sha256(f"enc:{raw_key}".encode("utf-8")).digest()
         self._mac_key = hashlib.sha256(f"mac:{raw_key}".encode("utf-8")).digest()
         self._init_table()

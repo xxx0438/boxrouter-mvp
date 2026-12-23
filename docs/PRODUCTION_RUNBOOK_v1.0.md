@@ -3,7 +3,7 @@
 ## 1. Deployment Modes
 
 - **Single-node / Dev (`all-in-one`)**: `boxrouter serve --mode all-in-one --db-path /data/boxrouter.db` runs FastAPI plus embedded bounded workers.
-- **Production Split (`api` + `worker`)**: Deploy stateless `boxrouter-api` replicas (`--mode api`) alongside dedicated `boxrouter-worker` replicas (`boxrouter worker --workers 8`), backed by PostgreSQL 16 (via `PostgresCoordinationStore`) or shared WAL SQLite for single-host setups.
+- **Production Split (`api` + `worker`)**: Deploy `boxrouter-api` (`--mode api`) alongside dedicated `boxrouter-worker` replicas (`boxrouter worker --workers 8`), backed by a shared WAL SQLite database on one host. The PostgreSQL coordination store exists as a library module, but the server and worker runtime do not use it; setting `BOXROUTER_DATABASE_URL` makes startup fail rather than silently using SQLite.
 - **Readiness Semantics**: `GET /ready` returns HTTP `200` only when the database is reachable and at least one worker heartbeat is fresh (`<= 30s`); otherwise returns HTTP `503`.
 
 ## 2. Pre-Flight & Pre-Upgrade Diagnostics
@@ -33,7 +33,7 @@ pg_restore --clean --if-exists -d "$BOXROUTER_DATABASE_URL" /backups/boxrouter_p
 ```
 
 ### SQLite to PostgreSQL Migration
-Use `boxrouter.storage.migrator.migrate_sqlite_to_postgres(sqlite_path, pg_store)` to export tables and verify row-count parity before cutting over traffic.
+`boxrouter.storage.migrator.export_sqlite_snapshot(sqlite_path, output_json_path)` exports tables with row counts, and `verify_migration_counts` compares manifests. There is no automated import into PostgreSQL, and the runtime does not serve traffic from PostgreSQL.
 
 ## 4. Rollback Procedure
 
@@ -58,3 +58,9 @@ Monitor via `GET /v1/slo` and `GET /v1/admin/metrics`:
 - **GA (`local_process`, `docker_local`)**: Fully verified in local/container environments with contract tests.
 - **Preview (`e2b`, `daytona`)**: Official SDK dispatch and billing export reconciliation verified via contract mocks; live cloud integration requires valid API keys and outbound network access.
 - **Experimental (`modal`, `edge_dgx_spark`)**: GPU/edge paths validated via contract mocks and local hardware profiles; requires target hardware validation before production SLA commitments.
+
+## 7. Production Configuration Checks
+
+- **Environment**: set BOXROUTER_ENV=production (deployment manifests do this). In production the process refuses to start if BOXROUTER_VAULT_MASTER_KEY is unset or equal to the built-in development key, and the API refuses to start if BOXROUTER_API_KEYS is empty. Outside production, the development vault key is still used when none is configured, which is only suitable for local work.
+- **Database**: state is stored in the SQLite file given by BOXROUTER_DB_PATH. boxrouter serve and boxrouter worker read BOXROUTER_DB_PATH when --db-path is omitted. Keep the API and worker on the same SQLite file and host.
+- **API keys**: format BOXROUTER_API_KEYS=key1:tenantA,key2:tenantB:admin. Without configured keys every /v1/* request returns 401.

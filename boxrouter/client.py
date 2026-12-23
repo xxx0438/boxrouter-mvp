@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import threading
 import time
 import uuid
@@ -122,6 +124,16 @@ class BoxRouter:
         owner_id: Optional[str] = None,
     ) -> None:
         self.owner_id = owner_id or f"node_{uuid.uuid4().hex[:8]}"
+        database_url = os.environ.get("BOXROUTER_DATABASE_URL", "").strip()
+        if database_url:
+            # Fail loudly instead of silently persisting to SQLite while the operator
+            # believes PostgreSQL is in use. The PostgreSQL coordination store is not
+            # wired into the runtime control plane.
+            raise RuntimeError(
+                "BOXROUTER_DATABASE_URL is set, but this runtime persists control-plane state "
+                "in SQLite only (BOXROUTER_DB_PATH). Unset BOXROUTER_DATABASE_URL, or use the "
+                "PostgreSQL coordination store directly via boxrouter.storage.PostgresCoordinationStore."
+            )
         self.store = GovernanceStore(db_path=db_path)
         self.allow_simulated_cloud = allow_simulated_cloud
         self.registry = ProviderRegistry(

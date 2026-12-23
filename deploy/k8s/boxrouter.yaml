@@ -1,3 +1,6 @@
+# NOTE: The runtime stores control-plane state in SQLite under /data. SQLite must not be
+# shared by multiple pods, so the API and worker run as single replicas that mount the
+# same ReadWriteOnce volume (schedule them on the same node), or use all-in-one mode.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -12,7 +15,7 @@ kind: Deployment
 metadata:
   name: boxrouter-api
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: boxrouter-api
@@ -32,16 +35,23 @@ spec:
           env:
             - name: BOXROUTER_ROLE
               value: "api"
-            - name: BOXROUTER_DATABASE_URL
+            - name: BOXROUTER_ENV
+              value: "production"
+            - name: BOXROUTER_DB_PATH
+              value: "/data/boxrouter_control_plane.db"
+            - name: BOXROUTER_API_KEYS
               valueFrom:
                 secretKeyRef:
                   name: boxrouter-secrets
-                  key: database-url
+                  key: api-keys
             - name: BOXROUTER_VAULT_MASTER_KEY
               valueFrom:
                 secretKeyRef:
                   name: boxrouter-secrets
                   key: vault-master-key
+          volumeMounts:
+            - name: data
+              mountPath: /data
           livenessProbe:
             httpGet:
               path: /health
@@ -54,6 +64,10 @@ spec:
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: boxrouter-data
 ---
 apiVersion: v1
 kind: Service
@@ -71,7 +85,7 @@ kind: Deployment
 metadata:
   name: boxrouter-worker
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: boxrouter-worker
@@ -89,13 +103,30 @@ spec:
           env:
             - name: BOXROUTER_ROLE
               value: "worker"
-            - name: BOXROUTER_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: boxrouter-secrets
-                  key: database-url
+            - name: BOXROUTER_ENV
+              value: "production"
+            - name: BOXROUTER_DB_PATH
+              value: "/data/boxrouter_control_plane.db"
             - name: BOXROUTER_VAULT_MASTER_KEY
               valueFrom:
                 secretKeyRef:
                   name: boxrouter-secrets
                   key: vault-master-key
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: boxrouter-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: boxrouter-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi

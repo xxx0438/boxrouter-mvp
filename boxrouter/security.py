@@ -88,14 +88,46 @@ class APIKeyManager:
         self._lock = threading.RLock()
         self._by_hash: Dict[str, APIKeyRecord] = {}
         self._by_id: Dict[str, APIKeyRecord] = {}
+        self._store: Optional["SQLiteAPIKeyStore"] = None
+        self._persisted_ids: set = set()
         if initial_keys:
-            for raw_key, spec in initial_keys.items():
-                # Supports "tenantA" or "tenantA:admin"
-                if ":" in spec:
-                    tenant_id, role = spec.split(":", 1)
-                else:
-                    tenant_id, role = spec, ("admin" if spec == "admin" else "tenant")
-                self.register_raw_key(raw_key, tenant_id=tenant_id.strip(), role=role.strip())
+            self.add_env_keys(initial_keys)
+
+    def add_env_keys(self, keys: Dict[str, str]) -> None:
+        for raw_key, spec in keys.items():
+            # Supports "tenantA" or "tenantA:admin"
+            if ":" in spec:
+                tenant_id, role = spec.split(":", 1)
+            else:
+                tenant_id, role = spec, ("admin" if spec == "admin" else "tenant")
+            # A persisted record for the same key (e.g. disabled or rotated via the
+            # admin API) wins over the environment definition.
+            if self._hash(raw_key) in self._by_hash:
+                continue
+            self.register_raw_key(raw_key, tenant_id=tenant_id.strip(), role=role.strip())
+
+    def attach_store(self, store: "SQLiteAPIKeyStore") -> None:
+        """Load persisted key records and persist future admin-API changes."""
+        with self._lock:
+            self._store = store
+            for rec in store.load_all():
+                if rec.key_hash in self._by_hash or rec.key_id in self._by_id:
+                    continue
+                self._by_hash[rec.key_hash] = rec
+                self._by_id[rec.key_id] = rec
+                self._persisted_ids.add(rec.key_id)
+
+    def has_usable_keys(self) -> bool:
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            return any(
+                r.enabled and (r.expires_at is None or now < r.expires_at) for r in self._by_id.values()
+            )
+
+    def _persist(self, rec: Optional[APIKeyRecord]) -> None:
+        if self._store is not None and rec is not None:
+            self._store.save(rec)
+            self._persisted_ids.add(rec.key_id)
 
     @staticmethod
     def _hash(raw_key: str) -> str:
@@ -108,6 +140,7 @@ class APIKeyManager:
         role: str = "tenant",
         scopes: Optional[List[str]] = None,
         ttl_sec: Optional[int] = None,
+        persist: bool = False,
     ) -> APIKeyRecord:
         now = datetime.now(timezone.utc)
         rec = APIKeyRecord(
@@ -123,6 +156,8 @@ class APIKeyManager:
         with self._lock:
             self._by_hash[rec.key_hash] = rec
             self._by_id[rec.key_id] = rec
+            if persist:
+                self._persist(rec)
         return rec
 
     def create_key(
@@ -132,7 +167,7 @@ class APIKeyManager:
         ttl_sec: Optional[int] = None,
     ) -> tuple[str, APIKeyRecord]:
         raw_key = f"bxr_{secrets.token_urlsafe(24)}"
-        rec = self.register_raw_key(raw_key, tenant_id=tenant_id, role=role, ttl_sec=ttl_sec)
+        rec = self.register_raw_key(raw_key, tenant_id=tenant_id, role=role, ttl_sec=ttl_sec, persist=True)
         return raw_key, rec
 
     def rotate_key(
@@ -146,6 +181,9 @@ class APIKeyManager:
             if not old:
                 raise KeyError(f"API key '{old_key_id}' not found")
             old.expires_at = datetime.now(timezone.utc) + timedelta(seconds=grace_period_sec)
+            # Persist the old record too, so an environment-defined key keeps its
+            # rotation grace window after a restart.
+            self._persist(old)
         return self.create_key(tenant_id=old.tenant_id, role=old.role)
 
     def disable_key(self, key_id: str) -> bool:
@@ -154,6 +192,7 @@ class APIKeyManager:
             if not rec:
                 return False
             rec.enabled = False
+            self._persist(rec)
             return True
 
     def authenticate(self, raw_key: str) -> Optional[AuthPrincipal]:
@@ -190,3 +229,101 @@ class APIKeyManager:
                     "last_used_at": rec.last_used_at.isoformat() if rec.last_used_at else None,
                 })
             return out
+
+
+class SQLiteAPIKeyStore:
+    """
+    Durable storage for API key records in the control-plane SQLite database.
+
+    Only SHA-256 key hashes are stored, never raw keys. Uses its own connection so
+    it works alongside GovernanceStore on the same file (WAL mode).
+    """
+
+    def __init__(self, db_path: str) -> None:
+        import sqlite3
+        from pathlib import Path
+
+        self.db_path = db_path
+        self._lock = threading.RLock()
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=15.0, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            if db_path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA busy_timeout=10000;")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    key_id TEXT PRIMARY KEY,
+                    key_hash TEXT NOT NULL UNIQUE,
+                    tenant_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    scopes TEXT NOT NULL,
+                    enabled INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT,
+                    last_used_at TEXT
+                )
+                """
+            )
+
+    @staticmethod
+    def _dt(value: Optional[str]) -> Optional[datetime]:
+        if not value:
+            return None
+        dt = datetime.fromisoformat(value)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    def load_all(self) -> List[APIKeyRecord]:
+        import json
+
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM api_keys").fetchall()
+        out = []
+        for r in rows:
+            out.append(
+                APIKeyRecord(
+                    key_id=r["key_id"],
+                    key_hash=r["key_hash"],
+                    tenant_id=r["tenant_id"],
+                    role=r["role"],
+                    scopes=json.loads(r["scopes"]),
+                    enabled=bool(r["enabled"]),
+                    created_at=self._dt(r["created_at"]),
+                    expires_at=self._dt(r["expires_at"]),
+                    last_used_at=self._dt(r["last_used_at"]),
+                )
+            )
+        return out
+
+    def save(self, rec: APIKeyRecord) -> None:
+        import json
+
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO api_keys (key_id, key_hash, tenant_id, role, scopes, enabled, created_at, expires_at, last_used_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(key_id) DO UPDATE SET
+                    key_hash=excluded.key_hash, tenant_id=excluded.tenant_id, role=excluded.role,
+                    scopes=excluded.scopes, enabled=excluded.enabled, expires_at=excluded.expires_at,
+                    last_used_at=excluded.last_used_at
+                """,
+                (
+                    rec.key_id,
+                    rec.key_hash,
+                    rec.tenant_id,
+                    rec.role,
+                    json.dumps(list(rec.scopes)),
+                    1 if rec.enabled else 0,
+                    rec.created_at.isoformat(),
+                    rec.expires_at.isoformat() if rec.expires_at else None,
+                    rec.last_used_at.isoformat() if rec.last_used_at else None,
+                ),
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import sys
 from typing import Any, Dict, List, Optional
 
 from boxrouter.client import BoxRouter
+from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore
 from boxrouter.models import (
     BatchRequest,
     BatchTaskGroup,
@@ -81,6 +81,7 @@ class BoxRouterMCPServer:
         router: BoxRouter,
         api_keys: Optional[Dict[str, str]] = None,
         require_auth: Optional[bool] = None,
+        key_manager: Optional[APIKeyManager] = None,
     ) -> None:
         """
         api_keys maps raw API key -> tenant spec (same format as the HTTP API).
@@ -92,20 +93,20 @@ class BoxRouterMCPServer:
         """
         self.router = router
         self.api_keys = dict(api_keys or {})
+        # Keys are verified by hash through APIKeyManager, which also covers keys
+        # created through the admin API and persisted in the control-plane database.
+        self.key_manager = key_manager or APIKeyManager(self.api_keys)
         if require_auth is None:
-            require_auth = bool(self.api_keys) or is_production_env()
+            require_auth = self.key_manager.has_usable_keys() or is_production_env()
         self.require_auth = require_auth
         self._authenticated = not self.require_auth
+        self.principal: Optional[AuthPrincipal] = None
         self.principal_tenant: Optional[str] = None
 
-    def _match_key(self, presented: Any) -> Optional[str]:
+    def _match_key(self, presented: Any) -> Optional[AuthPrincipal]:
         if not isinstance(presented, str) or not presented:
             return None
-        matched: Optional[str] = None
-        for key, spec in self.api_keys.items():
-            if hmac.compare_digest(key.encode("utf-8"), presented.encode("utf-8")):
-                matched = spec
-        return matched
+        return self.key_manager.authenticate(presented)
 
     @staticmethod
     def _presented_key(params: Dict[str, Any]) -> Any:
@@ -130,12 +131,15 @@ class BoxRouterMCPServer:
 
         if method == "initialize":
             if self.require_auth:
-                spec = self._match_key(self._presented_key(params if isinstance(params, dict) else {}))
-                if spec is None:
+                principal = self._match_key(self._presented_key(params if isinstance(params, dict) else {}))
+                if principal is None:
                     self._authenticated = False
+                    self.principal = None
+                    self.principal_tenant = None
                     return self._auth_error(req_id)
                 self._authenticated = True
-                self.principal_tenant = spec
+                self.principal = principal
+                self.principal_tenant = principal.tenant_id
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -146,9 +150,11 @@ class BoxRouterMCPServer:
                 },
             }
 
+        request_principal: Optional[AuthPrincipal] = self.principal
         if method in ("tools/list", "tools/call") and self.require_auth and not self._authenticated:
             per_request = self._presented_key(params if isinstance(params, dict) else {})
-            if self._match_key(per_request) is None:
+            request_principal = self._match_key(per_request)
+            if request_principal is None:
                 return self._auth_error(req_id)
 
         if method == "tools/list":
@@ -158,7 +164,7 @@ class BoxRouterMCPServer:
             name = params.get("name")
             args = params.get("arguments") or {}
             try:
-                output = self._dispatch_tool(name, args)
+                output = self._dispatch_tool(name, args, request_principal)
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -183,7 +189,21 @@ class BoxRouterMCPServer:
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
 
-    def _dispatch_tool(self, name: str, args: Dict[str, Any]) -> Any:
+    def _resolve_tenant(self, args: Dict[str, Any], principal: Optional[AuthPrincipal]) -> str:
+        """Tenant a tool call acts as. Non-admin keys are confined to their own tenant."""
+        requested = args.get("tenant_id")
+        if principal is None:
+            # Unauthenticated local dev mode (auth not required).
+            return str(requested) if requested else "default"
+        if principal.role == "admin":
+            return str(requested) if requested else principal.tenant_id
+        if requested is not None and str(requested) != principal.tenant_id:
+            raise PermissionError("Forbidden: this API key cannot act on behalf of another tenant")
+        return principal.tenant_id
+
+    def _dispatch_tool(self, name: str, args: Dict[str, Any], principal: Optional[AuthPrincipal] = None) -> Any:
+        tenant_id = self._resolve_tenant(args, principal)
+
         if name == "list_providers":
             return self.router.registry.snapshot_status()
 
@@ -221,9 +241,10 @@ class BoxRouterMCPServer:
                 privacy_zone=PrivacyZone(args.get("privacy_zone", "public_cloud")),
                 files=dict(args.get("files", {})),
             )
-            with self.router.spawn(req) as box:
+            with self.router.spawn(req, tenant_id=tenant_id) as box:
                 res = box.exec(args["command"])
                 return {
+                    "tenant_id": tenant_id,
                     "provider_id": box.provider_id,
                     "sandbox_id": box.sandbox_id,
                     "exit_code": res.exit_code,
@@ -254,16 +275,35 @@ def load_mcp_api_keys() -> Dict[str, str]:
     return _parse_api_keys_env()
 
 
+def persisted_key_db_path() -> Optional[str]:
+    """SQLite file that holds admin-created API keys (same resolution as the serve command)."""
+    path = os.environ.get("BOXROUTER_DB_PATH", "").strip() or "boxrouter_control_plane.db"
+    return None if path == ":memory:" else path
+
+
+def build_mcp_key_manager(api_keys: Dict[str, str]):
+    km = APIKeyManager()
+    store = None
+    path = persisted_key_db_path()
+    if path and os.path.exists(path):
+        store = SQLiteAPIKeyStore(path)
+        km.attach_store(store)
+    km.add_env_keys(api_keys)
+    return km, store
+
+
 def run_stdio_server() -> None:
     api_keys = load_mcp_api_keys()
-    if is_production_env() and not api_keys:
+    key_manager, key_store = build_mcp_key_manager(api_keys)
+    if is_production_env() and not key_manager.has_usable_keys():
         sys.stderr.write(
             "boxrouter mcp: BOXROUTER_API_KEYS must configure at least one API key when "
-            "BOXROUTER_ENV=production; refusing to start an unauthenticated MCP server.\n"
+            "BOXROUTER_ENV=production (or a usable key created through the admin API must be "
+            "persisted); refusing to start an unauthenticated MCP server.\n"
         )
         raise SystemExit(2)
     router = BoxRouter(allow_simulated_cloud=resolve_mcp_simulation(), enable_ttl_reaper=False)
-    server = BoxRouterMCPServer(router, api_keys=api_keys)
+    server = BoxRouterMCPServer(router, api_keys=api_keys, key_manager=key_manager)
     try:
         for line in sys.stdin:
             line = line.strip()
@@ -288,3 +328,5 @@ def run_stdio_server() -> None:
             sys.stdout.flush()
     finally:
         router.close()
+        if key_store is not None:
+            key_store.close()

@@ -20,7 +20,7 @@ from boxrouter.adapters.base import AdapterError
 from boxrouter.client import BoxRouter, NoEligibleProviderError
 from boxrouter.models import BatchRequest, SandboxRequest, SandboxState, TaskStatus
 from boxrouter.policy import EgressPolicy, TenantPolicyRule, evaluate_egress
-from boxrouter.security import APIKeyManager, AuthPrincipal, redact_text
+from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore, redact_text
 from boxrouter.vault import is_production_env
 
 
@@ -186,12 +186,24 @@ def create_app(
         )
 
     resolved_keys = api_keys if api_keys is not None else _parse_api_keys_env()
-    if key_manager is None and is_production_env() and not resolved_keys:
-        raise RuntimeError(
-            "BOXROUTER_API_KEYS must configure at least one API key when BOXROUTER_ENV=production; "
-            "refusing to start an API with no configured credentials."
-        )
-    km = key_manager or APIKeyManager(resolved_keys)
+    key_store: Optional[SQLiteAPIKeyStore] = None
+    if key_manager is None:
+        km = APIKeyManager()
+        # Persist admin-created keys in the control-plane SQLite file so they survive
+        # restarts. An in-memory database cannot survive a restart, so skip it there.
+        store_path = getattr(router.store, "db_path", ":memory:")
+        if store_path and store_path != ":memory:":
+            key_store = SQLiteAPIKeyStore(store_path)
+            km.attach_store(key_store)
+        km.add_env_keys(resolved_keys)
+        if is_production_env() and not km.has_usable_keys():
+            raise RuntimeError(
+                "BOXROUTER_API_KEYS must configure at least one API key when BOXROUTER_ENV=production "
+                "(or a usable key created through the admin API must be persisted); "
+                "refusing to start an API with no configured credentials."
+            )
+    else:
+        km = key_manager
     limiter = TenantRateLimiter(max_requests_per_min=max_requests_per_min)
 
     @asynccontextmanager
@@ -205,6 +217,8 @@ def create_app(
             if resolved_mode == "all-in-one":
                 app.state.router.scheduler.stop_workers()
                 app.state.router.warm_pool.drain()
+            if key_store is not None:
+                key_store.close()
 
     app = FastAPI(
         title="BoxRouter Control Plane",
@@ -223,6 +237,7 @@ def create_app(
 
     app.state.router = router
     app.state.key_manager = km
+    app.state.key_store = key_store
     app.state.run_mode = resolved_mode
     app.state.max_tasks_per_job = max_tasks_per_job
 

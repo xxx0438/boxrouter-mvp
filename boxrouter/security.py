@@ -110,16 +110,45 @@ class APIKeyManager:
         """Load persisted key records and persist future admin-API changes."""
         with self._lock:
             self._store = store
-            for rec in store.load_all():
-                if rec.key_hash in self._by_hash or rec.key_id in self._by_id:
+            self._refresh_locked()
+
+    def refresh_from_store(self) -> None:
+        """Re-read persisted keys so changes made by another process take effect.
+
+        Called before authentication and key administration. Without a store this is a
+        no-op. Records are matched by key hash, because each process assigns its own
+        key_id to environment-defined keys.
+        """
+        with self._lock:
+            self._refresh_locked()
+
+    def _refresh_locked(self) -> None:
+        if self._store is None:
+            return
+        for rec in self._store.load_all():
+            local = self._by_hash.get(rec.key_hash)
+            if local is None:
+                if rec.key_id in self._by_id:
+                    # Same id, different hash: should not happen; keep the local record.
                     continue
                 self._by_hash[rec.key_hash] = rec
                 self._by_id[rec.key_id] = rec
-                self._persisted_ids.add(rec.key_id)
+            else:
+                # The persisted record is authoritative for lifecycle state.
+                local.enabled = rec.enabled
+                local.expires_at = rec.expires_at
+                local.tenant_id = rec.tenant_id
+                local.role = rec.role
+                local.scopes = list(rec.scopes)
+                # Keep the local key_id (sessions may hold it) and also index the
+                # persisted key_id so admin calls using either id find the record.
+                self._by_id[rec.key_id] = local
+            self._persisted_ids.add(rec.key_id)
 
     def has_usable_keys(self) -> bool:
         now = datetime.now(timezone.utc)
         with self._lock:
+            self._refresh_locked()
             return any(
                 r.enabled and (r.expires_at is None or now < r.expires_at) for r in self._by_id.values()
             )
@@ -177,6 +206,7 @@ class APIKeyManager:
     ) -> tuple[str, APIKeyRecord]:
         """Issue a new key for the same tenant/role and set an expiration window on the old key."""
         with self._lock:
+            self._refresh_locked()
             old = self._by_id.get(old_key_id)
             if not old:
                 raise KeyError(f"API key '{old_key_id}' not found")
@@ -188,6 +218,7 @@ class APIKeyManager:
 
     def disable_key(self, key_id: str) -> bool:
         with self._lock:
+            self._refresh_locked()
             rec = self._by_id.get(key_id)
             if not rec:
                 return False
@@ -199,6 +230,7 @@ class APIKeyManager:
         h = self._hash(raw_key)
         now = datetime.now(timezone.utc)
         with self._lock:
+            self._refresh_locked()
             rec = self._by_hash.get(h)
             if not rec or not rec.enabled:
                 return None
@@ -212,10 +244,25 @@ class APIKeyManager:
                 scopes=list(rec.scopes),
             )
 
+    def is_key_active(self, key_id: str) -> bool:
+        """Whether a previously authenticated key is still enabled and unexpired."""
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            self._refresh_locked()
+            rec = self._by_id.get(key_id)
+            if rec is None or not rec.enabled:
+                return False
+            return rec.expires_at is None or now < rec.expires_at
+
     def list_keys(self, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._lock:
+            self._refresh_locked()
             out = []
+            seen = set()
             for rec in self._by_id.values():
+                if id(rec) in seen:
+                    continue
+                seen.add(id(rec))
                 if tenant_id is not None and rec.tenant_id != tenant_id:
                     continue
                 out.append({
@@ -302,6 +349,30 @@ class SQLiteAPIKeyStore:
         import json
 
         with self._lock:
+            # Another process may have persisted the same key (for example an
+            # environment-defined key) under a different key_id. key_hash is UNIQUE,
+            # so update that row instead of failing the insert.
+            existing = self._conn.execute(
+                "SELECT key_id FROM api_keys WHERE key_hash = ?", (rec.key_hash,)
+            ).fetchone()
+            if existing is not None and existing["key_id"] != rec.key_id:
+                self._conn.execute(
+                    """
+                    UPDATE api_keys SET tenant_id = ?, role = ?, scopes = ?, enabled = ?,
+                        expires_at = ?, last_used_at = ?
+                    WHERE key_hash = ?
+                    """,
+                    (
+                        rec.tenant_id,
+                        rec.role,
+                        json.dumps(list(rec.scopes)),
+                        1 if rec.enabled else 0,
+                        rec.expires_at.isoformat() if rec.expires_at else None,
+                        rec.last_used_at.isoformat() if rec.last_used_at else None,
+                        rec.key_hash,
+                    ),
+                )
+                return
             self._conn.execute(
                 """
                 INSERT INTO api_keys (key_id, key_hash, tenant_id, role, scopes, enabled, created_at, expires_at, last_used_at)
@@ -327,3 +398,9 @@ class SQLiteAPIKeyStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def __enter__(self) -> "SQLiteAPIKeyStore":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()

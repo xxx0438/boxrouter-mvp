@@ -103,6 +103,21 @@ class BoxRouterMCPServer:
         self.principal: Optional[AuthPrincipal] = None
         self.principal_tenant: Optional[str] = None
 
+    def _session_principal(self) -> Optional[AuthPrincipal]:
+        """Principal established at initialize, if its key is still usable.
+
+        Keys are re-read from the persisted store, so a key disabled or expired by
+        another process (for example the admin API) stops working without a restart.
+        """
+        if not self._authenticated or self.principal is None:
+            return None
+        if not self.key_manager.is_key_active(self.principal.key_id):
+            self._authenticated = False
+            self.principal = None
+            self.principal_tenant = None
+            return None
+        return self.principal
+
     def _match_key(self, presented: Any) -> Optional[AuthPrincipal]:
         if not isinstance(presented, str) or not presented:
             return None
@@ -150,6 +165,14 @@ class BoxRouterMCPServer:
                 },
             }
 
+        if self.require_auth:
+            self._session_principal()
+        elif not is_production_env() and self.key_manager.has_usable_keys():
+            # Keys were added after startup (for example through the admin API in
+            # another process). Stop serving unauthenticated requests.
+            self.require_auth = True
+            if self.principal is None:
+                self._authenticated = False
         request_principal: Optional[AuthPrincipal] = self.principal
         if method in ("tools/list", "tools/call") and self.require_auth and not self._authenticated:
             per_request = self._presented_key(params if isinstance(params, dict) else {})
@@ -285,7 +308,9 @@ def build_mcp_key_manager(api_keys: Dict[str, str]):
     km = APIKeyManager()
     store = None
     path = persisted_key_db_path()
-    if path and os.path.exists(path):
+    if path:
+        # Open (and create) the key store even if the file does not exist yet, so keys
+        # created later by the API process are picked up without restarting MCP.
         store = SQLiteAPIKeyStore(path)
         km.attach_store(store)
     km.add_env_keys(api_keys)
@@ -295,16 +320,17 @@ def build_mcp_key_manager(api_keys: Dict[str, str]):
 def run_stdio_server() -> None:
     api_keys = load_mcp_api_keys()
     key_manager, key_store = build_mcp_key_manager(api_keys)
-    if is_production_env() and not key_manager.has_usable_keys():
-        sys.stderr.write(
-            "boxrouter mcp: BOXROUTER_API_KEYS must configure at least one API key when "
-            "BOXROUTER_ENV=production (or a usable key created through the admin API must be "
-            "persisted); refusing to start an unauthenticated MCP server.\n"
-        )
-        raise SystemExit(2)
-    router = BoxRouter(allow_simulated_cloud=resolve_mcp_simulation(), enable_ttl_reaper=False)
-    server = BoxRouterMCPServer(router, api_keys=api_keys, key_manager=key_manager)
+    router = None
     try:
+        if is_production_env() and not key_manager.has_usable_keys():
+            sys.stderr.write(
+                "boxrouter mcp: BOXROUTER_API_KEYS must configure at least one API key when "
+                "BOXROUTER_ENV=production (or a usable key created through the admin API must be "
+                "persisted); refusing to start an unauthenticated MCP server.\n"
+            )
+            raise SystemExit(2)
+        router = BoxRouter(allow_simulated_cloud=resolve_mcp_simulation(), enable_ttl_reaper=False)
+        server = BoxRouterMCPServer(router, api_keys=api_keys, key_manager=key_manager)
         for line in sys.stdin:
             line = line.strip()
             if not line:
@@ -327,6 +353,7 @@ def run_stdio_server() -> None:
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()
     finally:
-        router.close()
+        if router is not None:
+            router.close()
         if key_store is not None:
             key_store.close()

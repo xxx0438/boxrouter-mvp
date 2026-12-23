@@ -197,6 +197,8 @@ def create_app(
             km.attach_store(key_store)
         km.add_env_keys(resolved_keys)
         if is_production_env() and not km.has_usable_keys():
+            if key_store is not None:
+                key_store.close()
             raise RuntimeError(
                 "BOXROUTER_API_KEYS must configure at least one API key when BOXROUTER_ENV=production "
                 "(or a usable key created through the admin API must be persisted); "

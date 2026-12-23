@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ version = "1.0.0"
 description = "Provider-neutral Agent Sandbox Control Plane (v0.8: Security & Runtime Governance — Secret Vault, Egress/SSRF Policy, unified Policy Engine & immutable audit trail)."
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "pydantic>=1.10",
     "pyyaml>=6.0",

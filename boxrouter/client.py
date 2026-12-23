@@ -135,40 +135,49 @@ class BoxRouter:
                 "PostgreSQL coordination store directly via boxrouter.storage.PostgresCoordinationStore."
             )
         self.store = GovernanceStore(db_path=db_path)
-        self.allow_simulated_cloud = allow_simulated_cloud
-        self.registry = ProviderRegistry(
-            catalog_path=catalog_path,
-            providers=providers,
-            store=self.store,
-            owner_id=self.owner_id,
-            allow_simulated_cloud=allow_simulated_cloud,
-        )
-        self.finops = FinOpsEngine(self)
-        self.router = WorkloadAwareRouter(self.registry, finops=self.finops)
-        self.batch_optimizer = BatchCostOptimizer(self.registry)
-        self._adapters: Dict[str, ProviderAdapter] = {}
-        self._lock = threading.RLock()
+        try:
+            self.allow_simulated_cloud = allow_simulated_cloud
+            self.registry = ProviderRegistry(
+                catalog_path=catalog_path,
+                providers=providers,
+                store=self.store,
+                owner_id=self.owner_id,
+                allow_simulated_cloud=allow_simulated_cloud,
+            )
+            self.finops = FinOpsEngine(self)
+            self.router = WorkloadAwareRouter(self.registry, finops=self.finops)
+            self.batch_optimizer = BatchCostOptimizer(self.registry)
+            self._adapters: Dict[str, ProviderAdapter] = {}
+            self._lock = threading.RLock()
 
-        for spec in self.registry.list_specs():
-            self._adapters[spec.id] = create_adapter(spec, allow_simulated_cloud=allow_simulated_cloud)
+            for spec in self.registry.list_specs():
+                self._adapters[spec.id] = create_adapter(spec, allow_simulated_cloud=allow_simulated_cloud)
 
-        self.warm_pool = WarmSandboxPool(self, owner_id=self.owner_id)
-        self.scheduler = DurableScheduler(self, num_workers=num_workers, worker_prefix=self.owner_id)
-        self.sessions = SessionManager(self)
-        self.vault = SecretVault(self)
-        self.policy = PolicyEngine(self)
-        self.concurrency_engine = AsyncConcurrencyEngine(self, max_global_concurrency=num_workers)
+            self.warm_pool = WarmSandboxPool(self, owner_id=self.owner_id)
+            self.scheduler = DurableScheduler(self, num_workers=num_workers, worker_prefix=self.owner_id)
+            self.sessions = SessionManager(self)
+            self.vault = SecretVault(self)
+            self.policy = PolicyEngine(self)
+            self.concurrency_engine = AsyncConcurrencyEngine(self, max_global_concurrency=num_workers)
 
-        self.reaper = TTLReaper(
-            store=self.store,
-            terminate_fn=lambda sid, reason: self.terminate(sid, reason=reason),
-            interval_sec=reaper_interval_sec,
-        )
-        if enable_ttl_reaper:
-            self.reaper.start()
-        if start_background_workers:
-            self.scheduler.recover_on_startup()
-            self.scheduler.start_workers()
+            self.reaper = TTLReaper(
+                store=self.store,
+                terminate_fn=lambda sid, reason: self.terminate(sid, reason=reason),
+                interval_sec=reaper_interval_sec,
+            )
+            if enable_ttl_reaper:
+                self.reaper.start()
+            if start_background_workers:
+                self.scheduler.recover_on_startup()
+                self.scheduler.start_workers()
+        except BaseException:
+            # Construction failed (for example the production vault refused the
+            # master key). Close the database opened above instead of leaking it.
+            try:
+                self.store.close()
+            except Exception:
+                pass
+            raise
 
     def register_adapter(self, provider_id: str, adapter: ProviderAdapter) -> None:
         with self._lock:

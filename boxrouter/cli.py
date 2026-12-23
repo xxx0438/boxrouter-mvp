@@ -35,6 +35,8 @@ def main() -> None:
 @click.option("--min-isolation", type=click.Choice([i.value for i in IsolationLevel]), default="process")
 @click.option("--privacy", type=click.Choice([p.value for p in PrivacyZone]), default="public_cloud")
 @click.option("--simulate-cloud/--live-cloud", default=False, help="Opt-in to simulated cloud adapters.")
+@click.option("--db-path", default=None, help="SQLite path (defaults to $BOXROUTER_DB_PATH or boxrouter_control_plane.db).")
+@click.option("--tenant-id", default="default", help="Tenant ID for policy and budget enforcement.")
 def run(
     command: str,
     workload: str,
@@ -44,9 +46,12 @@ def run(
     min_isolation: str,
     privacy: str,
     simulate_cloud: bool,
+    db_path: str | None,
+    tenant_id: str,
 ) -> None:
     """Spawn a routed sandbox, run COMMAND, and always destroy the sandbox."""
-    router = BoxRouter(allow_simulated_cloud=simulate_cloud, enable_ttl_reaper=False)
+    resolved_db = db_path or os.environ.get("BOXROUTER_DB_PATH") or "boxrouter_control_plane.db"
+    router = BoxRouter(db_path=resolved_db, allow_simulated_cloud=simulate_cloud, enable_ttl_reaper=False)
     req = SandboxRequest(
         workload=WorkloadProfile(workload),
         vcpu=vcpu,
@@ -56,7 +61,7 @@ def run(
         privacy_zone=PrivacyZone(privacy),
     )
     try:
-        with router.spawn(req) as box:
+        with router.spawn(req, tenant_id=tenant_id) as box:
             click.echo(f"[boxrouter] provider={box.provider_id} sandbox_id={box.sandbox_id}", err=True)
             res = box.exec(command)
             if res.stdout:
@@ -86,7 +91,8 @@ def route(
     caps: tuple[str, ...],
 ) -> None:
     """Dry-run single-sandbox routing decision and print candidate score breakdown."""
-    router = BoxRouter(allow_simulated_cloud=False, enable_ttl_reaper=False)
+    resolved_db = os.environ.get("BOXROUTER_DB_PATH") or "boxrouter_control_plane.db"
+    router = BoxRouter(db_path=resolved_db, allow_simulated_cloud=False, enable_ttl_reaper=False)
     try:
         req = SandboxRequest(
             workload=WorkloadProfile(workload),
@@ -117,7 +123,8 @@ def batch_plan(
     no_self_hosted: bool,
 ) -> None:
     """Compute a cost-optimal multi-provider split & invocation-mode plan for large batches."""
-    router = BoxRouter(allow_simulated_cloud=False, enable_ttl_reaper=False)
+    resolved_db = os.environ.get("BOXROUTER_DB_PATH") or "boxrouter_control_plane.db"
+    router = BoxRouter(db_path=resolved_db, allow_simulated_cloud=False, enable_ttl_reaper=False)
     try:
         req = BatchRequest(
             groups=[
@@ -140,7 +147,8 @@ def batch_plan(
 @main.command()
 def providers() -> None:
     """List configured providers, capabilities, isolation, and free-tier status."""
-    router = BoxRouter(allow_simulated_cloud=False, enable_ttl_reaper=False)
+    resolved_db = os.environ.get("BOXROUTER_DB_PATH") or "boxrouter_control_plane.db"
+    router = BoxRouter(db_path=resolved_db, allow_simulated_cloud=False, enable_ttl_reaper=False)
     try:
         click.echo(json.dumps(router.registry.snapshot_status(), indent=2))
     finally:

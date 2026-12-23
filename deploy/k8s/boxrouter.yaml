@@ -1,4 +1,6 @@
-# NOTE: The runtime stores control-plane state in SQLite under /data. SQLite must not be
+# NOTE: Single-node noncommercial SQLite manifest (not multi-host or commercial production-ready).
+# BOXROUTER_ENV=production enables strict API-key and vault-key startup validation.
+# The runtime stores control-plane state in SQLite under /data. SQLite must not be
 # shared by multiple pods, so the API and worker run as single replicas that mount the
 # same ReadWriteOnce volume (schedule them on the same node), or use all-in-one mode.
 apiVersion: v1

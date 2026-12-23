@@ -483,6 +483,8 @@ def create_app(
                 sandbox_id, payload.command, timeout_sec=payload.timeout_sec, env_vars=payload.env_vars
             )
             return res.model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
         except AdapterError as exc:
             raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
 
@@ -626,6 +628,8 @@ def create_app(
                 env_vars=payload.env_vars,
             )
             return rec.model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
@@ -650,6 +654,10 @@ def create_app(
         try:
             sess = app.state.router.sessions.resume_session(session_id, tenant_id=principal.tenant_id)
             return sess.model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:

@@ -142,17 +142,24 @@ def slo_snapshot(router: "BoxRouter") -> Dict[str, Any]:
     }
 
 
+def check_audit_integrity(router: "BoxRouter") -> Dict[str, Any]:
+    """Verify append-only triggers on audit_events exist and were not dropped."""
+    return router.store.check_audit_integrity()
+
+
 def run_doctor(router: "BoxRouter") -> Dict[str, Any]:
     """Run all pre-flight & pre-upgrade diagnostics."""
     cfg = check_config(router)
     mig = check_migrations(router)
     creds = check_credentials(router)
+    audit = check_audit_integrity(router)
     slo = slo_snapshot(router)
     return {
         "version": "1.0.0",
-        "healthy": bool(cfg["ok"] and mig["ok"] and slo["live_sli_state"]["db_ok"]),
+        "healthy": bool(cfg["ok"] and mig["ok"] and audit["ok"] and slo["live_sli_state"]["db_ok"]),
         "config": cfg,
         "migrations": mig,
         "credentials": creds,
+        "audit_integrity": audit,
         "slo": slo,
     }

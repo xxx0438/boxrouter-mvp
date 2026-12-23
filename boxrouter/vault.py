@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import uuid
@@ -87,6 +88,13 @@ class SecretVault:
                 );
                 CREATE INDEX IF NOT EXISTS idx_secrets_lookup
                     ON secrets(tenant_id, name, revoked, version DESC);
+
+                CREATE TABLE IF NOT EXISTS sandbox_secret_redactions (
+                    sandbox_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    ciphertext_b64 TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -247,3 +255,55 @@ class SecretVault:
                     details={"secret_id": row["secret_id"], "name": row["name"], "version": int(row["version"])},
                 )
         return resolved_env, raw_values
+
+    def store_sandbox_redaction_secrets(
+        self, sandbox_id: str, tenant_id: str, raw_secrets: List[str]
+    ) -> None:
+        """Persist encrypted redaction material for a sandbox across processes/restarts.
+
+        Raw secret values are never written to SQLite in plaintext; they are encrypted
+        with the vault master key (HMAC-SHA256 authenticated stream cipher). Exact
+        post-restart redaction requires the same BOXROUTER_VAULT_MASTER_KEY.
+        """
+        cleaned = [s for s in raw_secrets if s]
+        if not cleaned:
+            return
+        ct_b64 = self._encrypt(json.dumps(cleaned))
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                """
+                INSERT INTO sandbox_secret_redactions (sandbox_id, tenant_id, ciphertext_b64, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(sandbox_id) DO UPDATE SET
+                    tenant_id = excluded.tenant_id,
+                    ciphertext_b64 = excluded.ciphertext_b64,
+                    created_at = excluded.created_at
+                """,
+                (sandbox_id, tenant_id, ct_b64, now_iso),
+            )
+
+    def load_sandbox_redaction_secrets(self, sandbox_id: str) -> List[str]:
+        """Load decrypted redaction secrets for a sandbox, or [] if absent or undecryptable."""
+        with self._router.store._lock:
+            row = self._router.store._conn.execute(
+                "SELECT ciphertext_b64 FROM sandbox_secret_redactions WHERE sandbox_id = ?",
+                (sandbox_id,),
+            ).fetchone()
+        if not row:
+            return []
+        try:
+            data = json.loads(self._decrypt(row["ciphertext_b64"]))
+            if isinstance(data, list):
+                return [str(x) for x in data if x]
+        except (ValueError, json.JSONDecodeError):
+            # Master key rotated/changed or corrupt ciphertext; cannot recover exact values.
+            return []
+        return []
+
+    def delete_sandbox_redaction_secrets(self, sandbox_id: str) -> None:
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                "DELETE FROM sandbox_secret_redactions WHERE sandbox_id = ?",
+                (sandbox_id,),
+            )

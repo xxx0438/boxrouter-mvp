@@ -7,7 +7,7 @@ import math
 import uuid
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Tuple
 
 from pydantic import Field
 
@@ -336,6 +336,7 @@ class FinOpsEngine:
                     provider_reported_cost_usd REAL,
                     invoiced_cost_usd REAL,
                     self_hosted_tco_usd REAL NOT NULL DEFAULT 0.0,
+                    gpu_hours REAL NOT NULL DEFAULT 0.0,
                     invoice_line_id TEXT,
                     window_start TEXT,
                     window_end TEXT,
@@ -396,6 +397,21 @@ class FinOpsEngine:
                 );
                 CREATE INDEX IF NOT EXISTS idx_finops_budget_tenant ON finops_budgets(tenant_id);
 
+                CREATE TABLE IF NOT EXISTS finops_budget_reservations (
+                    reservation_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL DEFAULT 'default',
+                    agent_id TEXT NOT NULL DEFAULT 'default',
+                    provider_id TEXT NOT NULL DEFAULT '*',
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                    task_count INTEGER NOT NULL DEFAULT 1,
+                    gpu_hours REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_finops_res_tenant
+                    ON finops_budget_reservations(tenant_id, expires_at);
+
                 CREATE TABLE IF NOT EXISTS finops_telemetry (
                     provider_id TEXT NOT NULL,
                     task_type TEXT NOT NULL,
@@ -411,6 +427,14 @@ class FinOpsEngine:
                 );
                 """
             )
+            cols = {
+                row["name"]
+                for row in self.store._conn.execute("PRAGMA table_info(finops_cost_records)").fetchall()
+            }
+            if "gpu_hours" not in cols:
+                self.store._conn.execute(
+                    "ALTER TABLE finops_cost_records ADD COLUMN gpu_hours REAL NOT NULL DEFAULT 0.0"
+                )
 
     def _seed_default_price_tables(self) -> None:
         now_iso = _utc_now().isoformat()
@@ -523,6 +547,7 @@ class FinOpsEngine:
         task_type: str = "general",
         duration_sec: float = 1.0,
         vcpu: int = 1,
+        gpu_hours: float = 0.0,
         window_start: Optional[str] = None,
         window_end: Optional[str] = None,
     ) -> str:
@@ -544,9 +569,9 @@ class FinOpsEngine:
                     sandbox_id, provider_resource_id, job_id, task_id, price_table_version,
                     estimated_cost_usd, runtime_calculated_cost_usd,
                     provider_reported_cost_usd, invoiced_cost_usd, self_hosted_tco_usd,
-                    invoice_line_id, window_start, window_end, reconciliation_status,
+                    gpu_hours, invoice_line_id, window_start, window_end, reconciliation_status,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, 'unreconciled', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, ?, ?, 'unreconciled', ?, ?)
                 """,
                 (
                     rec_id,
@@ -563,6 +588,7 @@ class FinOpsEngine:
                     round(estimated_cost_usd, 6),
                     round(runtime_calculated_cost_usd, 6),
                     round(tco_usd, 6),
+                    round(max(0.0, float(gpu_hours)), 6),
                     window_start or now_iso,
                     window_end or now_iso,
                     now_iso,
@@ -849,7 +875,7 @@ class FinOpsEngine:
             )
         return rule
 
-    def check_budget(
+    def _evaluate_budget_locked(
         self,
         tenant_id: str,
         estimated_cost_usd: float,
@@ -857,53 +883,75 @@ class FinOpsEngine:
         agent_id: str = "default",
         provider_id: Optional[str] = None,
         duration_sec: int = 0,
+        task_count: int = 1,
+        gpu_hours: float = 0.0,
+        concurrent_increment: int = 1,
     ) -> BudgetCheckResult:
         now = _utc_now()
+        now_iso = now.isoformat()
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+        inc_tasks = max(1, int(task_count))
+        inc_conc = max(0, int(concurrent_increment))
+        req_gpu_hours = max(0.0, float(gpu_hours))
 
-        with self.store._lock:
-            rules = self.store._conn.execute(
-                """
-                SELECT * FROM finops_budgets
-                WHERE tenant_id = ?
-                  AND project_id IN ('*', ?)
-                  AND agent_id IN ('*', ?)
-                  AND provider_id IN ('*', ?)
-                """,
-                (tenant_id, project_id, agent_id, provider_id or "*"),
-            ).fetchall()
+        rules = self.store._conn.execute(
+            """
+            SELECT * FROM finops_budgets
+            WHERE tenant_id = ?
+              AND project_id IN ('*', ?)
+              AND agent_id IN ('*', ?)
+              AND provider_id IN ('*', ?)
+            """,
+            (tenant_id, project_id, agent_id, provider_id or "*"),
+        ).fetchall()
 
-            day_row = self.store._conn.execute(
-                """
-                SELECT COALESCE(SUM(COALESCE(invoiced_cost_usd, provider_reported_cost_usd, runtime_calculated_cost_usd)), 0.0) AS spend,
-                       COUNT(*) AS cnt
-                FROM finops_cost_records
-                WHERE tenant_id = ? AND created_at >= ?
-                """,
-                (tenant_id, day_start),
-            ).fetchone()
-            month_row = self.store._conn.execute(
-                """
-                SELECT COALESCE(SUM(COALESCE(invoiced_cost_usd, provider_reported_cost_usd, runtime_calculated_cost_usd)), 0.0) AS spend
-                FROM finops_cost_records
-                WHERE tenant_id = ? AND created_at >= ?
-                """,
-                (tenant_id, month_start),
-            ).fetchone()
-            conc_row = self.store._conn.execute(
-                """
-                SELECT COUNT(*) AS cnt
-                FROM sandboxes
-                WHERE tenant_id = ? AND state IN ('running', 'paused')
-                """,
-                (tenant_id,),
-            ).fetchone()
+        day_row = self.store._conn.execute(
+            """
+            SELECT COALESCE(SUM(COALESCE(invoiced_cost_usd, provider_reported_cost_usd, runtime_calculated_cost_usd)), 0.0) AS spend,
+                   COUNT(*) AS cnt,
+                   COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs
+            FROM finops_cost_records
+            WHERE tenant_id = ? AND created_at >= ?
+            """,
+            (tenant_id, day_start),
+        ).fetchone()
+        month_row = self.store._conn.execute(
+            """
+            SELECT COALESCE(SUM(COALESCE(invoiced_cost_usd, provider_reported_cost_usd, runtime_calculated_cost_usd)), 0.0) AS spend
+            FROM finops_cost_records
+            WHERE tenant_id = ? AND created_at >= ?
+            """,
+            (tenant_id, month_start),
+        ).fetchone()
+        conc_row = self.store._conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM sandboxes
+            WHERE tenant_id = ? AND state IN ('running', 'paused')
+            """,
+            (tenant_id,),
+        ).fetchone()
+        res_row = self.store._conn.execute(
+            """
+            SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS spend,
+                   COALESCE(SUM(task_count), 0) AS cnt,
+                   COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs
+            FROM finops_budget_reservations
+            WHERE tenant_id = ? AND expires_at > ?
+            """,
+            (tenant_id, now_iso),
+        ).fetchone()
 
-        daily_spend = round(float(day_row["spend"] or 0.0), 6)
-        daily_tasks = int(day_row["cnt"] or 0)
-        monthly_spend = round(float(month_row["spend"] or 0.0), 6)
-        active_concurrent = int(conc_row["cnt"] or 0)
+        res_spend = float(res_row["spend"] or 0.0)
+        res_cnt = int(res_row["cnt"] or 0)
+        res_gpu_hrs = float(res_row["gpu_hrs"] or 0.0)
+
+        daily_spend = round(float(day_row["spend"] or 0.0) + res_spend, 6)
+        daily_tasks = int(day_row["cnt"] or 0) + res_cnt
+        daily_gpu_hours = round(float(day_row["gpu_hrs"] or 0.0) + res_gpu_hrs, 6)
+        monthly_spend = round(float(month_row["spend"] or 0.0) + res_spend, 6)
+        active_concurrent = int(conc_row["cnt"] or 0) + res_cnt
 
         reasons: List[str] = []
         alerts: List[str] = []
@@ -933,17 +981,31 @@ class FinOpsEngine:
                 elif monthly_spend >= lim * 0.8:
                     alerts.append(f"monthly_budget_above_80pct({monthly_spend:.4f}/{lim:.4f})")
 
-            if r["max_daily_tasks"] is not None and daily_tasks >= int(r["max_daily_tasks"]):
-                reasons.append(f"max_daily_tasks_exceeded({daily_tasks}>={r['max_daily_tasks']})")
+            if r["max_daily_tasks"] is not None and (daily_tasks + inc_tasks) > int(r["max_daily_tasks"]):
+                reasons.append(
+                    f"max_daily_tasks_exceeded({daily_tasks}+{inc_tasks}>{r['max_daily_tasks']})"
+                )
                 chosen_action = action
 
-            if r["max_concurrent"] is not None and active_concurrent >= int(r["max_concurrent"]):
-                reasons.append(f"max_concurrent_exceeded({active_concurrent}>={r['max_concurrent']})")
+            if r["max_concurrent"] is not None and (active_concurrent + inc_conc) > int(r["max_concurrent"]):
+                reasons.append(
+                    f"max_concurrent_exceeded({active_concurrent}+{inc_conc}>{r['max_concurrent']})"
+                )
                 chosen_action = action
 
             if r["max_duration_sec"] is not None and duration_sec > int(r["max_duration_sec"]):
                 reasons.append(f"max_duration_exceeded({duration_sec}>{r['max_duration_sec']})")
                 chosen_action = action
+
+            if r["max_gpu_hours_daily"] is not None:
+                gpu_lim = float(r["max_gpu_hours_daily"])
+                if (req_gpu_hours > 0.0 and (daily_gpu_hours + req_gpu_hours) > gpu_lim) or (
+                    daily_gpu_hours > gpu_lim
+                ):
+                    reasons.append(
+                        f"max_gpu_hours_daily_exceeded({daily_gpu_hours + req_gpu_hours:.4f}>{gpu_lim:.4f})"
+                    )
+                    chosen_action = action
 
         return BudgetCheckResult(
             allowed=(len(reasons) == 0),
@@ -957,6 +1019,108 @@ class FinOpsEngine:
             reasons=reasons,
             alerts=alerts,
         )
+
+    def check_budget(
+        self,
+        tenant_id: str,
+        estimated_cost_usd: float,
+        project_id: str = "default",
+        agent_id: str = "default",
+        provider_id: Optional[str] = None,
+        duration_sec: int = 0,
+        task_count: int = 1,
+        gpu_hours: float = 0.0,
+        concurrent_increment: int = 1,
+    ) -> BudgetCheckResult:
+        with self.store._lock:
+            return self._evaluate_budget_locked(
+                tenant_id=tenant_id,
+                estimated_cost_usd=estimated_cost_usd,
+                project_id=project_id,
+                agent_id=agent_id,
+                provider_id=provider_id,
+                duration_sec=duration_sec,
+                task_count=task_count,
+                gpu_hours=gpu_hours,
+                concurrent_increment=concurrent_increment,
+            )
+
+    def reserve_budget(
+        self,
+        tenant_id: str,
+        estimated_cost_usd: float,
+        project_id: str = "default",
+        agent_id: str = "default",
+        provider_id: Optional[str] = None,
+        duration_sec: int = 0,
+        task_count: int = 1,
+        gpu_hours: float = 0.0,
+        concurrent_increment: int = 1,
+        ttl_sec: int = 120,
+    ) -> Tuple[BudgetCheckResult, Optional[str]]:
+        """Atomically check FinOps budget and reserve capacity in SQLite (prevents TOCTOU races)."""
+        now = _utc_now()
+        now_iso = now.isoformat()
+        exp_iso = (now + timedelta(seconds=max(10, ttl_sec))).isoformat()
+        with self.store._lock:
+            self.store._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.store._conn.execute(
+                    "DELETE FROM finops_budget_reservations WHERE expires_at <= ?",
+                    (now_iso,),
+                )
+                result = self._evaluate_budget_locked(
+                    tenant_id=tenant_id,
+                    estimated_cost_usd=estimated_cost_usd,
+                    project_id=project_id,
+                    agent_id=agent_id,
+                    provider_id=provider_id,
+                    duration_sec=duration_sec,
+                    task_count=task_count,
+                    gpu_hours=gpu_hours,
+                    concurrent_increment=concurrent_increment,
+                )
+                if not result.allowed:
+                    self.store._conn.execute("COMMIT")
+                    return result, None
+                res_id = f"bres_{uuid.uuid4().hex[:14]}"
+                self.store._conn.execute(
+                    """
+                    INSERT INTO finops_budget_reservations (
+                        reservation_id, tenant_id, project_id, agent_id, provider_id,
+                        estimated_cost_usd, task_count, gpu_hours, created_at, expires_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        res_id,
+                        tenant_id,
+                        project_id,
+                        agent_id,
+                        provider_id or "*",
+                        round(estimated_cost_usd, 6),
+                        max(1, int(task_count)),
+                        round(max(0.0, float(gpu_hours)), 6),
+                        now_iso,
+                        exp_iso,
+                    ),
+                )
+                self.store._conn.execute("COMMIT")
+                return result, res_id
+            except BaseException:
+                try:
+                    self.store._conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+
+    def release_budget_reservation(self, reservation_id: Optional[str]) -> None:
+        if not reservation_id:
+            return
+        with self.store._lock:
+            self.store._conn.execute(
+                "DELETE FROM finops_budget_reservations WHERE reservation_id = ?",
+                (reservation_id,),
+            )
 
     # --- Per-(Provider, TaskType) Telemetry for Data-Driven Routing ---
 

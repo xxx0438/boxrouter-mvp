@@ -377,6 +377,8 @@ class BatchTaskGroup(CompatBaseModel):
 
 class BatchRequest(CompatBaseModel):
     groups: List[BatchTaskGroup]
+    project_id: str = "default"
+    agent_id: str = "default"
     prefer_self_hosted: bool = True
     use_free_tier_first: bool = True
     max_total_cost_usd: Optional[float] = None

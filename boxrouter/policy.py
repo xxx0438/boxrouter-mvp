@@ -173,7 +173,8 @@ class PolicyDecision(CompatBaseModel):
     tenant_id: str
     policy_version: str
     enforced_min_isolation: IsolationLevel
-    enforced_egress_mode: EgressMode
+    configured_egress_mode: EgressMode
+    egress_enforced_on_network: bool = False
     allowed_providers: List[str] = Field(default_factory=list)
     rejected_providers: Dict[str, List[str]] = Field(default_factory=dict)
     denial_reasons: List[str] = Field(default_factory=list)
@@ -288,8 +289,16 @@ class PolicyEngine:
             denials.append("no_provider_satisfies_security_policy")
 
         allowed = len(denials) == 0 and len(allowed_pids) > 0
+        egress_enforced_on_network = bool(
+            allowed_pids
+            and all(
+                getattr(self._router.registry.get_spec(pid).capabilities, "supports_egress_policy", False)
+                for pid in allowed_pids
+            )
+        )
         explanation = (
-            f"Allowed via {allowed_pids} under policy {rule.version} (egress={eff_egress.mode.value})."
+            f"Allowed via {allowed_pids} under policy {rule.version} "
+            f"(configured_egress={eff_egress.mode.value}, network_enforced={str(egress_enforced_on_network).lower()})."
             if allowed
             else f"Denied under policy {rule.version}: {'; '.join(denials)}"
         )
@@ -305,7 +314,8 @@ class PolicyEngine:
             tenant_id=tenant_id,
             policy_version=rule.version,
             enforced_min_isolation=enforced_min_iso,
-            enforced_egress_mode=eff_egress.mode,
+            configured_egress_mode=eff_egress.mode,
+            egress_enforced_on_network=egress_enforced_on_network,
             allowed_providers=allowed_pids,
             rejected_providers=rejected_pids,
             denial_reasons=denials,

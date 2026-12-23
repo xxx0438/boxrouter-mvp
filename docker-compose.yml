@@ -1,4 +1,5 @@
-# BoxRouter single-host deployment.
+# BoxRouter single-host, noncommercial SQLite deployment (not multi-host or commercial production-ready).
+# Note: BOXROUTER_ENV=production below enables strict API-key and vault-key startup validation.
 # The runtime persists control-plane state in SQLite (BOXROUTER_DB_PATH). The API and
 # worker share one volume so they operate on the same database file.
 # PostgreSQL is not wired into the runtime; setting BOXROUTER_DATABASE_URL makes

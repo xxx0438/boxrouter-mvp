@@ -47,9 +47,16 @@ class GovernanceStore:
     - Automatic secret redaction on audit logs, task stdout/stderr, and error records.
     """
 
+    REQUIRED_AUDIT_TRIGGERS = (
+        "trg_audit_events_no_update",
+        "trg_audit_events_no_delete",
+        "trg_audit_events_no_replace",
+    )
+
     def __init__(self, db_path: str = ":memory:") -> None:
         self.db_path = db_path
         self._lock = threading.RLock()
+        self._audit_triggers_missing_on_open: List[str] = []
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=15.0, isolation_level=None)
@@ -62,6 +69,22 @@ class GovernanceStore:
                 self._conn.execute("PRAGMA journal_mode=WAL;")
                 self._conn.execute("PRAGMA synchronous=NORMAL;")
             self._conn.execute("PRAGMA busy_timeout=10000;")
+            # If audit_events already exists on disk, record whether any append-only
+            # triggers were dropped offline before CREATE TRIGGER IF NOT EXISTS runs.
+            has_audit_table = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_events'"
+            ).fetchone()
+            if has_audit_table is not None:
+                existing_trigs = {
+                    row["name"]
+                    for row in self._conn.execute(
+                        "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'"
+                    ).fetchall()
+                    if row["sql"] and "RAISE(ABORT" in str(row["sql"]).upper()
+                }
+                self._audit_triggers_missing_on_open = [
+                    t for t in self.REQUIRED_AUDIT_TRIGGERS if t not in existing_trigs
+                ]
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sandboxes (
@@ -1630,6 +1653,37 @@ class GovernanceStore:
                 "total_cost_usd": round(sum(v["measured_cost_usd"] for v in by_provider.values()), 6),
                 "by_provider": by_provider,
             }
+
+    def check_audit_integrity(self) -> Dict[str, Any]:
+        """Verify required append-only SQLite triggers on audit_events.
+
+        Note: SQLite triggers are NOT tamper-proof against a local file owner who
+        can drop triggers and rewrite the .db file offline; this check detects
+        missing triggers both at runtime and when missing upon opening an existing DB.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'"
+            ).fetchall()
+        valid_present = {
+            row["name"]
+            for row in rows
+            if row["sql"] and "RAISE(ABORT" in str(row["sql"]).upper()
+        }
+        missing_now = [t for t in self.REQUIRED_AUDIT_TRIGGERS if t not in valid_present]
+        missing_on_open = list(self._audit_triggers_missing_on_open)
+        return {
+            "ok": len(missing_now) == 0 and len(missing_on_open) == 0,
+            "required_triggers": list(self.REQUIRED_AUDIT_TRIGGERS),
+            "present_triggers": sorted(valid_present),
+            "missing_triggers": missing_now,
+            "missing_on_open": missing_on_open,
+            "tamper_proof": False,
+            "limitation": (
+                "SQLite triggers guard against in-DB UPDATE/DELETE/REPLACE while present, "
+                "but are not tamper-proof if a local file owner drops triggers and rewrites the DB file."
+            ),
+        }
 
     def close(self) -> None:
         with self._lock:

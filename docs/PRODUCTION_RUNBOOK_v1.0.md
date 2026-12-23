@@ -48,16 +48,19 @@ Monitor via `GET /v1/slo` and `GET /v1/admin/metrics`:
 - **Tenant Isolation**: Zero cross-tenant leakage across jobs, sandboxes, pool, sessions, secrets, audit, and FinOps ledgers.
 - **Cost Traceability**: 5-tier cost separation (`estimated`, `runtime_calculated`, `provider_reported`, `invoiced`, `self_hosted_tco`) with non-destructive discrepancy queuing.
 
-> Percentage SLO targets should be calibrated against observed production Beta traffic and upstream Provider SLAs rather than set arbitrarily pre-launch.
+> BoxRouter is currently a personal-use, noncommercial single-node SQLite control plane and is **not** commercial or multi-host production-ready.
 
 ## 6. Known Limitations & Provider Maturity Tiers
 
-- **GA (`local_process`, `docker_local`)**: Fully verified in local/container environments with contract tests.
-- **Preview (`e2b`, `daytona`)**: Official SDK dispatch and billing export reconciliation verified via contract mocks; live cloud integration requires valid API keys and outbound network access.
-- **Experimental (`modal`, `edge_dgx_spark`)**: GPU/edge paths validated via contract mocks and local hardware profiles; requires target hardware validation before production SLA commitments.
+- **Local (`local_process`, `docker_local`)**: Tagged `ga` in `providers.yaml` for local/single-node contract testing (`docker_local` still requires a live local Docker daemon, not exercised in mocked unit tests).
+- **Preview (`e2b`, `daytona`)**: Official SDK dispatch and billing export reconciliation verified via contract mocks only; no live cloud integration tests are run in CI.
+- **Experimental (`modal`, `edge_dgx_spark`)**: GPU/edge paths validated via contract mocks and local hardware profiles only.
+- **Audit log integrity**: SQLite append-only triggers on `audit_events` are checked by `run_doctor()` (live and on-open), but are **not** tamper-proof if a local filesystem owner drops triggers and rewrites the SQLite file offline.
+- **Cross-process secret redaction**: Injected sandbox secrets are persisted in encrypted form (`sandbox_secret_redactions`, encrypted with `BOXROUTER_VAULT_MASTER_KEY`, never plaintext) so other processes/restarts can redact `exec` output. Rotating or losing `BOXROUTER_VAULT_MASTER_KEY` prevents decrypting older redaction blobs.
+- **Egress policy**: `/v1/policy/egress/check` is advisory-only (`enforced_on_network: false`), and `/v1/policy/evaluate` reports `configured_egress_mode` with `egress_enforced_on_network: false` for built-in providers.
 
-## 7. Production Configuration Checks
+## 7. Strict-Mode Configuration Checks
 
-- **Environment**: set BOXROUTER_ENV=production (deployment manifests do this). In production the process refuses to start if BOXROUTER_VAULT_MASTER_KEY is unset or equal to the built-in development key, and the API refuses to start if BOXROUTER_API_KEYS is empty. Outside production, the development vault key is still used when none is configured, which is only suitable for local work.
-- **Database**: state is stored in the SQLite file given by BOXROUTER_DB_PATH. boxrouter serve and boxrouter worker read BOXROUTER_DB_PATH when --db-path is omitted. Keep the API and worker on the same SQLite file and host.
+- **Environment**: `BOXROUTER_ENV=production` enables strict startup validation (refuses default `BOXROUTER_VAULT_MASTER_KEY` and empty `BOXROUTER_API_KEYS`). Setting this variable enables strict key/vault checks and does **not** imply commercial or multi-host production readiness.
+- **Database**: state is stored in the SQLite file given by `BOXROUTER_DB_PATH`. `boxrouter run`, `serve`, `worker`, `route`, `batch-plan`, and `providers` read `BOXROUTER_DB_PATH` when `--db-path` is omitted. Keep the API and worker on the same SQLite file and host.
 - **API keys**: format BOXROUTER_API_KEYS=key1:tenantA,key2:tenantB:admin. Without configured keys every /v1/* request returns 401.

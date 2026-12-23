@@ -124,27 +124,151 @@ class DurableScheduler:
 
         plan = self._router.plan_batch(enforced_request, allow_queued_overflow=True)
 
-        # Enforce FinOps budget before creating durable job tasks
-        budget_res = self._router.finops.check_budget(
-            tenant_id=tenant_id,
-            estimated_cost_usd=plan.optimized_effective_cost_usd,
-            duration_sec=enforced_request.deadline_sec or 0,
-        )
-        if not budget_res.allowed and budget_res.action in (
-            OverBudgetAction.REJECT.value,
-            OverBudgetAction.MANUAL_APPROVAL.value,
-        ):
-            self._router.store.log_event(
-                action="budget_rejected",
+        def _evaluate_plan_budget(cur_req: BatchRequest, cur_plan: Any) -> tuple[Any, List[str]]:
+            gmap = {g.group_id: g for g in cur_req.groups}
+            total_tasks = sum(s.call_count for s in cur_plan.shards) or sum(g.count for g in cur_req.groups)
+            per_prov: Dict[str, Dict[str, Any]] = {}
+            total_gpu_hours = 0.0
+            max_dur = cur_req.deadline_sec or 0
+            for sh in cur_plan.shards:
+                grp = gmap[sh.group_id]
+                dur = grp.avg_active_sec + grp.avg_idle_sec
+                if dur > max_dur:
+                    max_dur = dur
+                sh_gpu_hrs = ((dur * sh.call_count) / 3600.0) if sh.assigned_gpu else 0.0
+                total_gpu_hours += sh_gpu_hrs
+                entry = per_prov.setdefault(
+                    sh.provider_id, {"cost": 0.0, "tasks": 0, "gpu_hours": 0.0, "max_dur": 0}
+                )
+                entry["cost"] += float(max(sh.raw_cost_usd, sh.effective_cost_usd))
+                entry["tasks"] += int(sh.call_count)
+                entry["gpu_hours"] += sh_gpu_hrs
+                entry["max_dur"] = max(int(entry["max_dur"]), dur)
+
+            overall = self._router.finops.check_budget(
                 tenant_id=tenant_id,
-                status="denied",
-                details={"action": budget_res.action, "reasons": budget_res.reasons},
+                estimated_cost_usd=max(cur_plan.optimized_raw_cost_usd, cur_plan.optimized_effective_cost_usd),
+                project_id=cur_req.project_id,
+                agent_id=cur_req.agent_id,
+                provider_id=None,
+                duration_sec=max_dur,
+                task_count=total_tasks,
+                gpu_hours=total_gpu_hours,
+                concurrent_increment=1 if total_tasks > 0 else 0,
             )
-            raise BudgetExceededError(
-                f"Budget exceeded ({budget_res.action}): {'; '.join(budget_res.reasons)}",
-                result=budget_res,
-                action=budget_res.action,
-            )
+            offending: List[str] = []
+            first_fail = None if overall.allowed else overall
+            for pid, info in per_prov.items():
+                p_res = self._router.finops.check_budget(
+                    tenant_id=tenant_id,
+                    estimated_cost_usd=info["cost"],
+                    project_id=cur_req.project_id,
+                    agent_id=cur_req.agent_id,
+                    provider_id=pid,
+                    duration_sec=info["max_dur"],
+                    task_count=info["tasks"],
+                    gpu_hours=info["gpu_hours"],
+                    concurrent_increment=1 if info["tasks"] > 0 else 0,
+                )
+                if not p_res.allowed:
+                    offending.append(pid)
+                    if first_fail is None:
+                        first_fail = p_res
+            return (first_fail if first_fail is not None else overall), offending
+
+        # Enforce FinOps budget honestly before creating durable job tasks
+        budget_res, offending_pids = _evaluate_plan_budget(enforced_request, plan)
+        if not budget_res.allowed:
+            action = budget_res.action
+            resolved = False
+            if action == OverBudgetAction.SWITCH_CHEAPER_PROVIDER.value:
+                exclude_pids = set(offending_pids)
+                if not exclude_pids and plan.shards:
+                    most_exp = max(plan.shards, key=lambda s: s.effective_cost_usd)
+                    exclude_pids.add(most_exp.provider_id)
+                alt_req = enforced_request.model_copy(deep=True)
+                can_replan = True
+                for grp in alt_req.groups:
+                    grp.deny_providers = sorted(set(grp.deny_providers) | exclude_pids)
+                    if grp.allow_providers is not None:
+                        grp.allow_providers = [p for p in grp.allow_providers if p not in exclude_pids]
+                        if not grp.allow_providers:
+                            can_replan = False
+                            break
+                if can_replan:
+                    alt_plan = self._router.plan_batch(alt_req, allow_queued_overflow=True)
+                    if alt_plan.shards and alt_plan.unallocated_calls == 0:
+                        alt_budget, _ = _evaluate_plan_budget(alt_req, alt_plan)
+                        if alt_budget.allowed:
+                            enforced_request = alt_req
+                            plan = alt_plan
+                            resolved = True
+                            self._router.store.log_event(
+                                action="budget_switched_provider",
+                                tenant_id=tenant_id,
+                                details={
+                                    "excluded_providers": sorted(exclude_pids),
+                                    "new_providers": sorted({s.provider_id for s in alt_plan.shards}),
+                                    "reasons": budget_res.reasons,
+                                },
+                            )
+            elif action == OverBudgetAction.DOWNGRADE.value:
+                dg_req = enforced_request.model_copy(deep=True)
+                policy_ok = True
+                for grp in dg_req.groups:
+                    grp.vcpu = 1
+                    grp.ram_gb = min(grp.ram_gb or 1.0, 0.5)
+                    grp.gpu = None
+                    dg_group_req = SandboxRequest(
+                        task_type=grp.task_type,
+                        vcpu=grp.vcpu,
+                        ram_gb=grp.ram_gb,
+                        gpu=None,
+                        image=grp.image,
+                        timeout_sec=max(10, grp.avg_active_sec + grp.avg_idle_sec),
+                        min_isolation=grp.min_isolation or IsolationLevel.PROCESS,
+                        privacy_zone=grp.privacy_zone,
+                        workspace_id=grp.workspace_id,
+                        allow_providers=grp.allow_providers,
+                        deny_providers=list(grp.deny_providers),
+                    )
+                    try:
+                        dg_pol = self._router.policy.enforce(tenant_id=tenant_id, request=dg_group_req)
+                    except Exception:
+                        policy_ok = False
+                        break
+                    grp.allow_providers = list(dg_pol.allowed_providers)
+                    grp.min_isolation = dg_pol.enforced_min_isolation
+                if policy_ok:
+                    dg_plan = self._router.plan_batch(dg_req, allow_queued_overflow=True)
+                    if dg_plan.shards and dg_plan.unallocated_calls == 0:
+                        dg_budget, _ = _evaluate_plan_budget(dg_req, dg_plan)
+                        if dg_budget.allowed:
+                            enforced_request = dg_req
+                            plan = dg_plan
+                            resolved = True
+                            self._router.store.log_event(
+                                action="budget_downgraded",
+                                tenant_id=tenant_id,
+                                details={
+                                    "downgraded_vcpu": 1,
+                                    "downgraded_ram_gb": 0.5,
+                                    "reasons": budget_res.reasons,
+                                },
+                            )
+
+            if not resolved:
+                self._router.store.log_event(
+                    action="budget_rejected",
+                    tenant_id=tenant_id,
+                    status="denied",
+                    details={"action": action, "reasons": budget_res.reasons},
+                )
+                raise BudgetExceededError(
+                    f"Budget exceeded ({action}): {'; '.join(budget_res.reasons)}",
+                    result=budget_res,
+                    action=action,
+                )
         request = enforced_request
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()

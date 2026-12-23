@@ -129,8 +129,70 @@ class WarmSandboxPool:
             else None
         )
 
+        from boxrouter.finops import BudgetExceededError, OverBudgetAction
+        from boxrouter.policy import PolicyViolationError
+
+        # Enforce persisted tenant policy BEFORE checking out any pooled sandbox
+        policy_req = request.model_copy(deep=True)
+        if provider_id is not None:
+            if policy_req.allow_providers is None:
+                policy_req.allow_providers = [provider_id]
+            elif provider_id not in policy_req.allow_providers:
+                policy_req.allow_providers = [provider_id]
+        pol_dec = self._router.policy.enforce(tenant_id=tenant_id, request=policy_req)
+        if target_pid is not None and target_pid not in pol_dec.allowed_providers:
+            raise PolicyViolationError(
+                f"Provider '{target_pid}' is not allowed by tenant policy",
+                policy_decision=pol_dec,
+            )
+
         # Untrusted workloads never reuse pooled sandboxes
-        if target_pid is not None and not request.untrusted_code:
+        allow_pool_checkout = target_pid is not None and not request.untrusted_code
+        if allow_pool_checkout:
+            est_cost = 0.0
+            try:
+                spec = self._router.registry.get_spec(target_pid)
+                est_cost = spec.pricing.estimate_cost_usd(
+                    vcpu=request.vcpu,
+                    ram_gb=request.ram_gb,
+                    duration_sec=request.timeout_sec,
+                    gpu=request.gpu,
+                )
+            except KeyError:
+                pass
+            gpu_hours = (request.timeout_sec / 3600.0) if request.gpu else 0.0
+            budget_res = self._router.finops.check_budget(
+                tenant_id=tenant_id,
+                estimated_cost_usd=est_cost,
+                project_id=request.project_id,
+                agent_id=request.agent_id,
+                provider_id=target_pid,
+                duration_sec=request.timeout_sec,
+                task_count=1,
+                gpu_hours=gpu_hours,
+                concurrent_increment=0,
+            )
+            if not budget_res.allowed:
+                if budget_res.action in (
+                    OverBudgetAction.SWITCH_CHEAPER_PROVIDER.value,
+                    OverBudgetAction.DOWNGRADE.value,
+                ):
+                    allow_pool_checkout = False
+                else:
+                    self._router.store.log_event(
+                        action="budget_rejected",
+                        tenant_id=tenant_id,
+                        provider_id=target_pid,
+                        status="denied",
+                        details={"action": budget_res.action, "reasons": budget_res.reasons, "source": "warm_pool"},
+                    )
+                    raise BudgetExceededError(
+                        f"Budget exceeded ({budget_res.action}): {'; '.join(budget_res.reasons)}",
+                        result=budget_res,
+                        action=budget_res.action,
+                    )
+
+        if allow_pool_checkout:
             key = self._key_for_request(target_pid, request, tenant_id)
             row = self._router.store.pool_atomic_checkout(
                 pool_key=key,

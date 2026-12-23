@@ -13,7 +13,8 @@ BoxRouter includes runtime security governance on single-node SQLite: an encrypt
   - All bundled provider entries report `supports_egress_policy: false` until their adapters actually enforce egress rules.
 - **Persistent Policy Engine & Audit Export (`boxrouter/policy.py`, `/v1/policy/tenant`, `/v1/policy/evaluate`, `/v1/audit/export`)**:
   - Persists tenant rules in SQLite and enforces resource ceilings, `@sha256:` image-digest pinning, isolation floors, untrusted-code rules, and denied providers before real execution (sandboxes, jobs, batch execute, sessions, and MCP `run_in_sandbox`).
-  - SQLite `BEFORE UPDATE` / `BEFORE DELETE` triggers protect `audit_events` from in-database modification or deletion.
+  - SQLite `BEFORE UPDATE` / `BEFORE DELETE` / `BEFORE INSERT` triggers guard `audit_events` against in-database modification, deletion, or replacement, and `boxrouter doctor` checks that required triggers exist (and were not dropped offline before opening the DB). **Honest limit**: SQLite triggers are **not** tamper-proof against a local filesystem owner who can drop triggers and rewrite the `.db` file offline.
+  - Exact injected secret values are redacted from `exec` stdout/stderr, `spawn` failure errors (including `provider_health.last_error`), and audit logs. For cross-process / post-restart `exec` redaction, redaction material is persisted in SQLite encrypted with `BOXROUTER_VAULT_MASTER_KEY` (never plaintext) and deleted on sandbox termination. **Honest limit**: if `BOXROUTER_VAULT_MASTER_KEY` is rotated or lost between restarts, previously stored redaction blobs cannot be decrypted for exact post-restart redaction.
 
 ## Quickstart
 

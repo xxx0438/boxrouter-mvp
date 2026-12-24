@@ -88,6 +88,12 @@ class WarmSandboxPool:
     ) -> List[str]:
         if not tenant_id:
             raise ValueError("tenant_id is required to prewarm pool sandboxes")
+        # Align with batch / acquire security: task_type=untrusted_code_eval is
+        # untrusted even when untrusted_code was left False, so it cannot enter
+        # the shared pool where a later trusted acquire could reuse it.
+        from boxrouter.batch_optimizer import apply_task_type_security
+
+        request = apply_task_type_security(request)
         if request.untrusted_code:
             raise ValueError("untrusted_code sandboxes cannot enter shared WarmSandboxPool")
         warmed_ids: List[str] = []

@@ -128,6 +128,23 @@ def apply_task_type_security(request: "SandboxRequest") -> "SandboxRequest":
     return out
 
 
+def apply_untrusted_task_type_security(request: "SandboxRequest") -> "SandboxRequest":
+    """Advisory paths (route / dry-run / policy evaluate): apply the security
+    profile only when the task type is untrusted (untrusted_code_eval).
+
+    Such a request is treated as untrusted and held to at least the profile
+    floor (microVM), whatever the caller set. Other task types keep the
+    advisory result they had, e.g. simulated cloud providers, whose effective
+    isolation is PROCESS, are not newly excluded by trusted profile floors.
+    """
+    if request.task_type is None:
+        return request
+    prof = TASK_PROFILES.get(request.task_type)
+    if prof is None or not prof.untrusted_code:
+        return request
+    return apply_task_type_security(request)
+
+
 def sourced_batch_discount(spec: ProviderSpec) -> float:
     """Batch-job discount, only if provider_capabilities.yaml records one with sources."""
     billing = (spec.execution_profile or {}).get("billing", {}) or {}
@@ -509,6 +526,11 @@ class BatchCostOptimizer:
                 notes.append(
                     f"Group '{group.group_id}' had {remaining_calls} calls with no eligible provider."
                 )
+                notes.extend(
+                    self._explain_group_exclusions(
+                        group, vcpu, ram_gb, gpu, min_iso, untrusted, eligible, rem_slots
+                    )
+                )
 
         opt_raw = round(sum(s.raw_cost_usd for s in shards), 6)
         opt_eff = round(sum(s.effective_cost_usd for s in shards), 6)
@@ -584,6 +606,79 @@ class BatchCostOptimizer:
                     continue
             eligible.append(spec)
         return eligible
+
+    def _explain_group_exclusions(
+        self,
+        group: BatchTaskGroup,
+        vcpu: int,
+        ram_gb: float,
+        gpu: Optional[str],
+        min_iso: IsolationLevel,
+        untrusted_code: bool,
+        eligible: List[ProviderSpec],
+        rem_slots: Dict[str, int],
+    ) -> List[str]:
+        """Explain why each provider was not used for calls left unallocated.
+
+        Mirrors the checks in _filter_eligible_providers and only reports facts
+        that filter already uses (declared capabilities, isolation, limits).
+        """
+        eligible_ids = {s.id for s in eligible}
+        out: List[str] = []
+        for spec in self.registry.list_specs(enabled_only=False):
+            reasons: List[str] = []
+            if spec.id in eligible_ids:
+                # Eligible, but nothing was assigned (capacity / mode limits).
+                reasons.append(
+                    f"eligible_but_not_assigned(remaining_slots={rem_slots.get(spec.id, 0)})"
+                )
+            else:
+                if not spec.enabled:
+                    reasons.append("provider_disabled")
+                elif not self.registry.is_available(spec.id):
+                    reasons.append("circuit_open_or_unhealthy")
+                if group.allow_providers is not None and spec.id not in group.allow_providers:
+                    reasons.append("not_in_allow_providers")
+                if spec.id in group.deny_providers:
+                    reasons.append("in_deny_providers")
+                if group.privacy_zone not in spec.privacy_zones:
+                    reasons.append(f"privacy_zone_unsupported({group.privacy_zone.value})")
+                if untrusted_code and (
+                    not spec.capabilities.supports_untrusted_code or spec.simulation or spec.adapter == "local"
+                ):
+                    reasons.append("untrusted_code_policy_rejected")
+                eff_iso = spec.effective_isolation()
+                if ISOLATION_RANK[eff_iso] < ISOLATION_RANK[min_iso]:
+                    reasons.append(f"isolation_below_min({eff_iso.value}<{min_iso.value})")
+                if vcpu > spec.hardware.max_vcpu:
+                    reasons.append(f"vcpu_exceeds_max({vcpu}>{spec.hardware.max_vcpu})")
+                if ram_gb > spec.hardware.max_ram_gb:
+                    reasons.append(f"ram_exceeds_max({ram_gb:g}>{spec.hardware.max_ram_gb:g})")
+                rec = profile_resource_limits(spec)
+                if vcpu > rec.get("max_vcpu", float("inf")) and not vcpu > spec.hardware.max_vcpu:
+                    reasons.append(f"vcpu_exceeds_recorded_limit({vcpu}>{rec['max_vcpu']:g})")
+                if ram_gb > rec.get("max_ram_gb", float("inf")) and not ram_gb > spec.hardware.max_ram_gb:
+                    reasons.append(f"ram_exceeds_recorded_limit({ram_gb:g}>{rec['max_ram_gb']:g})")
+                if gpu:
+                    supported = [g.upper() for g in spec.hardware.gpu_types]
+                    if spec.tier != ProviderTier.SELF_HOSTED:
+                        rate, _src = WorkloadAwareRouter._gpu_hour_rate(spec, gpu)
+                        if rate is None:
+                            reasons.append(f"gpu_rate_not_sourced({gpu})")
+                    if not spec.capabilities.supports_gpu or (
+                        gpu.upper() not in supported and gpu.upper() != "ANY"
+                    ):
+                        reasons.append(f"gpu_unsupported({gpu})")
+                    elif gpu.upper() == "ANY" and not supported:
+                        reasons.append("no_gpu_available")
+                if not reasons:
+                    reasons.append("excluded_by_planner_filter")
+            out.append(
+                f"Group '{group.group_id}' (task_type={group.task_type.value}, "
+                f"required_isolation>={min_iso.value}): provider '{spec.id}' excluded: "
+                + ", ".join(reasons)
+            )
+        return out
 
     def _valid_modes(
         self,

@@ -170,6 +170,11 @@ class WorkloadAwareRouter:
 
     # ------------------------------------------------------------------ route
     def route(self, request: SandboxRequest) -> RouteDecision:
+        # Advisory routing applies the same task-type security as execution:
+        # task_type=untrusted_code_eval is untrusted and held to the profile floor.
+        from boxrouter.batch_optimizer import apply_untrusted_task_type_security
+
+        request = apply_untrusted_task_type_security(request)
         candidates: List[CandidateScore] = []
         passing: List[CandidateScore] = []
         self_hosted_saturated = False

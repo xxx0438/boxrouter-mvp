@@ -779,7 +779,14 @@ def create_app(
     def evaluate_policy(
         req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
-        dec = app.state.router.policy.evaluate(tenant_id=principal.tenant_id, request=req)
+        # Advisory evaluation applies the same task-type security as execution.
+        # Applied here, not inside policy.evaluate, because submit_job uses policy
+        # as a tenant-policy probe and applies the profile floor itself.
+        from boxrouter.batch_optimizer import apply_untrusted_task_type_security
+
+        dec = app.state.router.policy.evaluate(
+            tenant_id=principal.tenant_id, request=apply_untrusted_task_type_security(req)
+        )
         return dec.model_dump(mode="json")
 
     @app.post("/v1/policy/egress/check")

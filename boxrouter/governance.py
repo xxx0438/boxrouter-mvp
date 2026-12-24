@@ -355,6 +355,11 @@ class GovernanceStore:
             );
             """
         )
+        # Heartbeat written by each live instance. Across hosts, a free advisory
+        # lock alone does not prove the instance died (its lock connection may
+        # have dropped while the process kept running), so the heartbeat decides.
+        if "heartbeat_at" not in self._conn.columns("runtime_instances"):
+            self._conn.add_column_if_missing("runtime_instances", "heartbeat_at", "DOUBLE PRECISION")
 
     def _begin_immediate(self, lock_key: str = "boxrouter:governance") -> None:
         self._conn.begin_write(lock_key)

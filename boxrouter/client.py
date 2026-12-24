@@ -15,7 +15,7 @@ from boxrouter.adapters.local import LocalProcessAdapter
 from boxrouter.async_engine import AsyncConcurrencyEngine
 from boxrouter.batch_optimizer import BatchCostOptimizer
 from boxrouter.governance import GovernanceStore, TTLReaper
-from boxrouter.instance_liveness import InstanceRegistration
+from boxrouter.instance_liveness import InstanceRegistration, worker_instance_id
 from boxrouter.models import (
     AuditEvent,
     NoEligibleProviderError,
@@ -1048,12 +1048,30 @@ class BoxRouter:
     ) -> List[AuditEvent]:
         return self.store.list_audit_events(sandbox_id=sandbox_id, tenant_id=tenant_id, limit=limit)
 
+    def _lessee_is_self(self, lease_owner: Optional[str], registered: Optional[set] = None) -> bool:
+        """True if a pool lessee is this instance or one of its scheduler worker threads.
+
+        Scheduler workers lease as <owner_id>_wN / <owner_id>_jN. A lessee that is
+        itself a registered instance is never treated as one of this instance's workers.
+        """
+        if not lease_owner:
+            return False
+        if lease_owner == self.owner_id:
+            return True
+        reg = getattr(self, "_instance_registration", None)
+        ids = registered
+        if ids is None:
+            ids = reg.registered_ids() if reg is not None else set()
+        if lease_owner in ids:
+            return False
+        return worker_instance_id(lease_owner) == self.owner_id
+
     def _pool_entry_leased_by_other(self, sandbox_id: str) -> bool:
         rows = self.store.pool_list(states=[PoolState.LEASED])
         for r in rows:
             if r["sandbox_id"] == sandbox_id:
                 owner = r.get("lease_owner") or r.get("owner_worker_id")
-                return bool(owner) and owner != self.owner_id
+                return bool(owner) and not self._lessee_is_self(owner)
         return False
 
     def _drain_owned_pool_entries(self) -> int:
@@ -1064,13 +1082,15 @@ class BoxRouter:
         rows = self.store.pool_list(
             states=[PoolState.IDLE, PoolState.LEASED, PoolState.EXPIRED, PoolState.UNHEALTHY],
         )
+        reg = getattr(self, "_instance_registration", None)
+        registered = reg.registered_ids() if reg is not None else set()
         for r in rows:
             sid = r["sandbox_id"]
             lease_owner = r.get("lease_owner") or r.get("owner_worker_id")
             leased = r["state"] == PoolState.LEASED.value
-            if leased and lease_owner and lease_owner != self.owner_id:
+            leased_here = leased and self._lessee_is_self(lease_owner, registered)
+            if leased and lease_owner and not leased_here:
                 continue
-            leased_here = leased and lease_owner == self.owner_id
             if sid not in owned and not leased_here:
                 continue
             self.store.pool_transition(sid, PoolState.TERMINATING, clear_lease=True)
@@ -1101,11 +1121,27 @@ class BoxRouter:
                 for r in self.store._conn.execute("SELECT sandbox_id, owner_id FROM sandbox_owners").fetchall()
             }
         if not owners:
+            try:
+                self._prune_instance_records()
+            except Exception:
+                pass
             return 0
         pool = {r["sandbox_id"]: r for r in self.store.pool_list()}
         # Sandboxes of ACTIVE / RESUMING stateful sessions are durable session state that
         # another process can keep using after the creating process is gone; leave them
         # to the session lifecycle (pause / close / expiry).
+        #
+        # Known limitation (kept on purpose): if the process that created an ACTIVE
+        # session crashes, that session's sandbox stays running until someone calls
+        # close_session (MCP/CLI do not expire it). Cleaning it here would break two
+        # existing recovery guarantees, where abandoned-resume recovery must leave the
+        # sandbox of another ACTIVE session in the same workspace running:
+        #   tests/test_challenge_6872f67_regressions.py::
+        #     test_n1_crash_inside_spawn_before_cost_record_terminates_orphan_and_releases_reservation
+        #   tests/test_resume_spawn_marker.py::
+        #     test_crash_after_spawn_before_save_removes_unrecorded_local_directory
+        # Startup cleanup cannot tell such a session apart from an abandoned one,
+        # because a session row does not record which instance created it.
         session_bound: set = set()
         try:
             with self.store._lock:
@@ -1123,6 +1159,7 @@ class BoxRouter:
             session_bound = set()
         cleaned = 0
         dead_cache: Dict[str, bool] = {}
+        registered = reg.registered_ids()
 
         def dead(owner: Optional[str]) -> bool:
             if not owner:
@@ -1144,7 +1181,8 @@ class BoxRouter:
                 if entry is not None and entry["state"] == PoolState.LEASED.value:
                     lease_owner = entry.get("lease_owner") or entry.get("owner_worker_id")
                     if lease_owner:
-                        responsible = lease_owner
+                        # Scheduler workers lease as <owner_id>_wN; map back to the instance.
+                        responsible = reg.resolve_lessee(lease_owner, registered)
                         leased = True
                 if leased:
                     if not dead(responsible):
@@ -1162,7 +1200,54 @@ class BoxRouter:
                 cleaned += 1
             except Exception:
                 continue
+        try:
+            self._prune_instance_records()
+        except Exception:
+            pass
         return cleaned
+
+    def _prune_instance_records(self) -> None:
+        """Bound the growth of runtime_instances and sandbox_owners.
+
+        Deletes sandbox_owners rows whose sandbox is no longer running, and
+        runtime_instances rows of instances that are proven dead and no longer
+        responsible for any running sandbox (as creator or as pool lessee, including
+        through a scheduler worker lessee). Rows of live or unknown instances stay.
+        """
+        reg = getattr(self, "_instance_registration", None)
+        if reg is None or not reg.registered:
+            return
+        with self.store._lock:
+            conn = self.store._conn
+            conn.execute(
+                "DELETE FROM sandbox_owners WHERE sandbox_id IN "
+                "(SELECT sandbox_id FROM sandboxes WHERE state != ?)",
+                (SandboxState.RUNNING.value,),
+            )
+            conn.execute(
+                "DELETE FROM sandbox_owners WHERE sandbox_id NOT IN (SELECT sandbox_id FROM sandboxes)"
+            )
+        registered = reg.registered_ids()
+        referenced: set = set()
+        with self.store._lock:
+            for r in self.store._conn.execute(
+                "SELECT o.owner_id FROM sandbox_owners o JOIN sandboxes s ON s.sandbox_id = o.sandbox_id "
+                "WHERE s.state = ?",
+                (SandboxState.RUNNING.value,),
+            ).fetchall():
+                referenced.add(str(r["owner_id"]))
+        for e in self.store.pool_list(states=[PoolState.LEASED]):
+            lessee = e.get("lease_owner") or e.get("owner_worker_id")
+            if lessee:
+                referenced.add(str(reg.resolve_lessee(lessee, registered)))
+                referenced.add(str(lessee))
+        for owner in sorted(registered):
+            if owner == self.owner_id or owner in referenced:
+                continue
+            if not reg.owner_is_dead(owner):
+                continue
+            with self.store._lock:
+                self.store._conn.execute("DELETE FROM runtime_instances WHERE owner_id = ?", (owner,))
 
     def close(self) -> None:
         self.scheduler.stop_workers()

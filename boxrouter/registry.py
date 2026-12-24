@@ -17,7 +17,30 @@ from boxrouter.models import IsolationLevel, ProviderRuntimeState, ProviderSpec
 # Installed wheels ship a copy inside the package (boxrouter/providers.yaml).
 _REPO_CATALOG_PATH = Path(__file__).resolve().parent.parent / "config" / "providers.yaml"
 _PACKAGED_CATALOG_PATH = Path(__file__).resolve().parent / "providers.yaml"
+_PACKAGED_CAPABILITIES_PATH = Path(__file__).resolve().parent / "provider_capabilities.yaml"
 DEFAULT_CATALOG_PATH = _REPO_CATALOG_PATH if _REPO_CATALOG_PATH.exists() else _PACKAGED_CATALOG_PATH
+
+
+def load_capability_profiles(catalog_path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
+    """Load sourced execution-difference profiles keyed by provider id.
+
+    Looks for provider_capabilities.yaml next to the provider catalog first, then
+    the copy shipped inside the package. Returns {} when neither exists.
+    """
+    candidates = []
+    if catalog_path is not None:
+        candidates.append(Path(catalog_path).resolve().parent / "provider_capabilities.yaml")
+    candidates.append(_PACKAGED_CAPABILITIES_PATH)
+    for cand in candidates:
+        if cand.exists():
+            raw = yaml.safe_load(cand.read_text(encoding="utf-8")) or {}
+            profiles = dict(raw.get("providers", {}) or {})
+            sources = raw.get("sources", {}) or {}
+            for prof in profiles.values():
+                if isinstance(prof, dict):
+                    prof.setdefault("_sources", sources)
+            return profiles
+    return {}
 
 
 class ProviderRegistry:
@@ -66,8 +89,11 @@ class ProviderRegistry:
 
     def load_yaml(self, path: Path) -> None:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        profiles = load_capability_profiles(path)
         for item in raw.get("providers", []):
             spec = ProviderSpec(**item)
+            if spec.id in profiles and not spec.execution_profile:
+                spec.execution_profile = profiles[spec.id]
             self.register(spec)
 
     def apply_overrides(self, overrides: Dict[str, Dict[str, Any]]) -> None:

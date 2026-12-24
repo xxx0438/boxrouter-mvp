@@ -1,0 +1,361 @@
+# BoxRouter provider execution-difference catalog (capability scheduler, 2026-12-24)
+#
+# Purpose: keep provider differences VISIBLE to scheduling instead of hiding them
+# behind one interface: isolation, snapshot/resume semantics (what survives),
+# filesystem persistence, GPU/OS/limits, billing basis, failure recovery.
+#
+# Every fact carries an evidence marker:
+#   declared  - stated by the cited source (provider docs or an open-source project)
+#   measured  - observed by BoxRouter against the real provider
+#   unknown   - not established by any cited source; the scheduler treats unknown
+#               conservatively (a task that requires the property rejects it)
+# No fact below is "measured": no real cloud provider was contacted (no credentials
+# on this machine). See docs/PROVIDER_CAPABILITY_SOURCES.md.
+#
+# Facts are paraphrased from the sources; no source code was copied.
+
+schema_version: 1
+retrieved_at: "2026-12-24"
+
+sources:
+  sandbox_sdk_capabilities:
+    name: "Sandbox SDK capability matrix and provider pages (opencoredev/sandbox-sdk)"
+    kind: open_source_project
+    url: "https://sandbox-sdk.app/docs/reference/capabilities"
+    repo: "https://github.com/opencoredev/sandbox-sdk"
+    commit: "432656d8d4d1f5b7fc7e4a1ac1857b0e205e8e0f"
+    license: "MIT"
+    use: "facts paraphrased with attribution; no code copied"
+  computesdk_providers:
+    name: "ComputeSDK provider docs (computesdk/computesdk)"
+    kind: open_source_project
+    url: "https://github.com/computesdk/computesdk/tree/main/docs/providers"
+    repo: "https://github.com/computesdk/computesdk"
+    commit: "5434098aee693e9ead6fb2248d9252efbf9f0e14"
+    license: "MIT"
+    use: "facts paraphrased with attribution; no code copied"
+  boxyard:
+    name: "Boxyard sandbox comparison"
+    kind: public_comparison_site
+    url: "https://boxyard.dev/"
+    version_or_commit: "site updated 2026-12-17"
+    license: "not stated (proprietary website); cited only, nothing copied"
+    use: "cross-check of isolation and list prices"
+  e2b_docs_persistence:
+    name: "E2B docs: sandbox persistence"
+    kind: provider_documentation
+    url: "https://e2b.dev/docs/sandbox/persistence"
+    license: "documentation, all rights reserved; cited only"
+  e2b_docs_snapshots:
+    name: "E2B docs: sandbox snapshots"
+    kind: provider_documentation
+    url: "https://docs.e2b.dev/sandbox/snapshots"
+    license: "documentation, all rights reserved; cited only"
+  e2b_pricing:
+    name: "E2B pricing"
+    kind: provider_documentation
+    url: "https://e2b.dev/pricing"
+    license: "documentation, all rights reserved; cited only"
+  daytona_docs_persistence:
+    name: "Daytona docs: persistence"
+    kind: provider_documentation
+    url: "https://www.daytona.io/docs/en/persistence.md"
+    license: "documentation, all rights reserved; cited only"
+  daytona_docs_isolation:
+    name: "Daytona docs: isolation"
+    kind: provider_documentation
+    url: "https://www.daytona.io/docs/en/isolation.md"
+    license: "documentation, all rights reserved; cited only"
+  daytona_docs_sandboxes:
+    name: "Daytona docs: sandboxes (default class, default snapshot, auto-stop)"
+    kind: provider_documentation
+    url: "https://www.daytona.io/docs/en/sandboxes.md"
+    license: "documentation, all rights reserved; cited only"
+  daytona_pricing:
+    name: "Daytona pricing"
+    kind: provider_documentation
+    url: "https://www.daytona.io/pricing"
+    license: "documentation, all rights reserved; cited only"
+  modal_docs_persistence:
+    name: "Modal docs: sandbox persistence"
+    kind: provider_documentation
+    url: "https://modal.com/docs/guide/sandbox-persistence"
+    license: "documentation, all rights reserved; cited only"
+  modal_docs_snapshots:
+    name: "Modal docs: sandbox snapshots"
+    kind: provider_documentation
+    url: "https://modal.com/docs/guide/sandbox-snapshots"
+    license: "documentation, all rights reserved; cited only"
+  modal_pricing:
+    name: "Modal pricing (Sandboxes section)"
+    kind: provider_documentation
+    url: "https://modal.com/pricing"
+    license: "documentation, all rights reserved; cited only"
+  boxrouter_local:
+    name: "BoxRouter source (local process and Docker adapters)"
+    kind: own_code
+    url: "boxrouter/adapters/local.py, boxrouter/adapters/docker.py"
+    license: "BoxRouter repository license"
+
+survival_values: "yes | no | frozen | unknown   (frozen = paused in place, continues on resume)"
+
+providers:
+  local_process:
+    evidence_default: declared
+    isolation:
+      level: process
+      detail: "Plain OS process and workspace directory on the BoxRouter host; no kernel boundary."
+      sources: [boxrouter_local]
+    filesystem:
+      persistence: persistent_while_workspace_kept
+      survives_stop: unknown
+      detail: "Workspace directory on the host; lifecycle follows BoxRouter workspace handling."
+      sources: [boxrouter_local]
+    pause_resume:
+      supported: false
+      on_resume: {filesystem: unknown, processes: "no", memory: "no"}
+      sources: [boxrouter_local]
+    snapshot:
+      supported: true
+      kind: boxrouter_managed_files
+      captures: {filesystem: "yes", processes: "no", memory: "no"}
+      on_restore: {filesystem: "yes", processes: "no", memory: "no"}
+      sources: [boxrouter_local]
+    failure_recovery:
+      provider_behavior: unknown
+      boxrouter_behavior: "BoxRouter retries or falls back to the next provider in the fallback chain."
+      sources: [boxrouter_local]
+    billing:
+      basis: none_self_hosted
+      sources: [boxrouter_local]
+    limits:
+      sources: [boxrouter_local]
+
+  docker_local:
+    evidence_default: declared
+    isolation:
+      level: container
+      detail: "Docker container sharing the host kernel."
+      sources: [boxrouter_local, sandbox_sdk_capabilities]
+    filesystem:
+      persistence: persistent_while_container_kept
+      survives_stop: "yes"
+      detail: "Container writable layer survives stop/start; removed when the container is removed unless a volume is used."
+      sources: [boxrouter_local]
+    pause_resume:
+      supported: true
+      mechanism: docker_pause
+      on_resume: {filesystem: "yes", processes: frozen, memory: frozen}
+      detail: "docker pause freezes processes (cgroup freezer); they continue on resume."
+      sources: [sandbox_sdk_capabilities]
+    snapshot:
+      supported: true
+      kind: docker_commit_image
+      captures: {filesystem: "yes", processes: "no", memory: "no"}
+      on_restore: {filesystem: "yes", processes: "no", memory: "no"}
+      retention: "Kept locally until the image is removed; no expiry."
+      sources: [sandbox_sdk_capabilities]
+    failure_recovery:
+      provider_behavior: unknown
+      boxrouter_behavior: "BoxRouter retries or falls back to the next provider in the fallback chain."
+      sources: [boxrouter_local]
+    billing:
+      basis: none_self_hosted
+      sources: [boxrouter_local]
+    limits:
+      disk_configurable: false
+      sources: [sandbox_sdk_capabilities]
+
+  edge_dgx_spark:
+    evidence_default: declared
+    isolation:
+      level: container
+      detail: "Self-hosted edge daemon; not verified against a running node."
+      sources: [boxrouter_local]
+    filesystem: {persistence: unknown, survives_stop: unknown, sources: []}
+    pause_resume:
+      supported: true
+      on_resume: {filesystem: unknown, processes: unknown, memory: unknown}
+      sources: [boxrouter_local]
+    snapshot:
+      supported: false
+      kind: none
+      sources: [boxrouter_local]
+    failure_recovery: {provider_behavior: unknown, sources: []}
+    billing: {basis: none_self_hosted, sources: [boxrouter_local]}
+    limits: {sources: [boxrouter_local]}
+
+  e2b:
+    evidence_default: declared
+    isolation:
+      level: microvm
+      detail: "Firecracker microVM, own kernel per sandbox."
+      sources: [sandbox_sdk_capabilities, boxyard]
+    filesystem:
+      persistence: persistent_across_pause
+      survives_stop: "yes"
+      detail: "Paused sandboxes keep filesystem and memory; kept until killed unless a paused retention is set."
+      sources: [e2b_docs_persistence]
+    pause_resume:
+      supported: true
+      mechanism: vm_pause_with_memory
+      on_resume: {filesystem: "yes", processes: "yes", memory: "yes"}
+      detail: "Pause saves filesystem and memory; running processes and loaded variables survive. Resume continues from the exact state."
+      sources: [e2b_docs_persistence, sandbox_sdk_capabilities, computesdk_providers]
+    snapshot:
+      supported: true
+      kind: memory_and_filesystem
+      captures: {filesystem: "yes", processes: "yes", memory: "yes"}
+      on_restore: {filesystem: "yes", processes: "yes", memory: "yes"}
+      filesystem_only_option: true
+      detail: "Default snapshot captures filesystem and memory; a filesystem-only snapshot reboots from disk. Source is briefly paused, then keeps running; open connections drop during capture. Snapshots kept until deleted; stored as templates."
+      sources: [e2b_docs_snapshots, computesdk_providers, sandbox_sdk_capabilities]
+    failure_recovery:
+      provider_behavior: unknown
+      detail: "No automatic provider-side recovery documented in the cited sources."
+      boxrouter_behavior: "BoxRouter retries or falls back to the next provider in the fallback chain."
+      sources: []
+    billing:
+      basis: per_second_running
+      billing_unit_sec: 1
+      min_billable_sec: 1
+      min_billable_stated: false
+      vcpu_second_usd: 0.000014
+      ram_gib_second_usd: 0.0000045
+      vcpu_hour_usd: 0.0504
+      ram_gb_hour_usd: 0.0162
+      disk: "Included (10 GiB Hobby, 20 GiB Pro)."
+      paused_billing: unknown
+      per_invocation_usd: 0.0
+      detail: "Charged per second of a running sandbox. No per-invocation fee and no minimum billable duration stated."
+      sources: [e2b_pricing]
+    limits:
+      max_session: "1 hour on Hobby, 24 hours on Pro"
+      max_vcpu: 8
+      max_ram_gb: 8
+      concurrent: "10 Hobby, 100 Pro"
+      size_configurable_per_create: false
+      detail: "CPU, memory and disk are fixed by the template."
+      sources: [e2b_pricing, computesdk_providers, sandbox_sdk_capabilities]
+    adapter_gap:
+      - "E2B offers snapshots, but the BoxRouter E2B adapter does not implement snapshot(); catalog snapshot_support stays none so sessions do not promise it."
+    catalog_pricing_discrepancies_not_changed:
+      - "Catalog min_billable_sec 30, per_invocation_usd 0.0015 and volume tiers are not on e2b.dev/pricing (per-second billing only). Left unchanged because batch planning depends on them; the scheduler reports catalog pricing as declared."
+
+  daytona:
+    evidence_default: declared
+    isolation:
+      level: container
+      detail: "Sandboxes run as Linux containers by default (dedicated namespaces, enforced resource limits). Linux VM / Windows classes are full VMs; GPU class is an isolated container. The previous catalog value microvm described only the VM class."
+      variants:
+        container: {level: container, pause_resume: false, memory_across_stop: false}
+        linux_vm: {level: microvm, pause_resume: true, memory_across_stop: false}
+        windows: {level: microvm, os: windows}
+        gpu: {level: container, filesystem_on_stop: ephemeral}
+      sources: [daytona_docs_sandboxes, daytona_docs_isolation, boxyard]
+    filesystem:
+      persistence: persistent_by_default
+      survives_stop: "yes"
+      detail: "Persistent by default: stop keeps identity, filesystem and configuration; container class keeps the filesystem on the runner; archive moves it to object storage. GPU class is ephemeral (deleted on stop)."
+      sources: [daytona_docs_persistence]
+    pause_resume:
+      supported: false
+      mechanism: stop_start
+      on_resume: {filesystem: "yes", processes: "no", memory: "no"}
+      detail: "Default container class: pause is not supported; stop/start preserves the filesystem and clears memory and processes. Only VM classes pause with memory intact. ComputeSDK maps pause()/resume() to stop/start without processes or memory."
+      sources: [daytona_docs_persistence, computesdk_providers, sandbox_sdk_capabilities]
+    snapshot:
+      supported: true
+      kind: cold_filesystem
+      captures: {filesystem: "yes", processes: "no", memory: "no"}
+      on_restore: {filesystem: "yes", processes: "no", memory: "no"}
+      detail: "Cold snapshots capture the filesystem of a stopped sandbox; hot snapshots (memory) exist for VM classes only."
+      sources: [daytona_docs_persistence, computesdk_providers]
+    failure_recovery:
+      provider_behavior: unknown
+      detail: "Auto-stop after 15 minutes of inactivity keeps the filesystem; no automatic crash recovery documented in cited sources."
+      boxrouter_behavior: "BoxRouter retries or falls back to the next provider in the fallback chain."
+      sources: [daytona_docs_sandboxes]
+    billing:
+      basis: per_second
+      billing_unit_sec: 1
+      min_billable_sec: 1
+      min_billable_stated: false
+      vcpu_hour_usd: 0.0504
+      ram_gb_hour_usd: 0.0162
+      storage_gb_hour_usd: 0.000108
+      storage_free_gb: 5
+      stopped_billing: "Storage may still be billed while stopped (storage price listed); not modeled."
+      per_invocation_usd: 0.0
+      detail: "All billing calculated per second. vCPU $0.0504/h, memory $0.0162/GiB/h, storage $0.000108/GiB/h after first 5 GiB free."
+      sources: [daytona_pricing]
+    limits:
+      default_size: "1 vCPU, 1 GiB RAM, 3 GiB disk"
+      org_max: "4 vCPU, 8 GiB RAM, 10 GiB disk"
+      os: [linux, windows]
+      sources: [daytona_docs_sandboxes, boxyard]
+    corrections_vs_previous_catalog:
+      - "isolation microvm -> container (default class per Daytona docs and Boxyard)."
+    adapter_gap:
+      - "Daytona offers cold filesystem snapshots, but the BoxRouter adapter does not implement snapshot(); catalog snapshot_support stays none."
+      - "Catalog keeps supports_pause_resume true; the adapter's pause calls Daytona stop, which keeps the filesystem but not memory or processes (see pause_resume above)."
+    catalog_pricing_discrepancies_not_changed:
+      - "Catalog vcpu 0.042 / ram 0.014 / per_invocation 0.0005 / min 15 s / volume tiers differ from daytona.io/pricing (0.0504 / 0.0162, per second). Left unchanged; billing.vcpu_hour_usd etc. above hold the published rates."
+
+  modal:
+    evidence_default: declared
+    isolation:
+      level: gvisor
+      detail: "gVisor by default; runtime can be set to vm."
+      sources: [sandbox_sdk_capabilities, boxyard]
+    filesystem:
+      persistence: ephemeral_by_default
+      survives_stop: "no"
+      detail: "Ephemeral (single-session) by default; memory and filesystem discarded on terminate. Optional Persistent Sandboxes snapshot the filesystem on pause and start a new container from it on resume."
+      sources: [modal_docs_persistence]
+    pause_resume:
+      supported: false
+      mechanism: none_for_ephemeral
+      on_resume: {filesystem: "no", processes: "no", memory: "no"}
+      persistent_sandbox_option:
+        supported: experimental
+        on_resume: {filesystem: "yes", processes: "no", memory: "no"}
+      detail: "Ephemeral sandboxes cannot stop and run again. Persistent Sandboxes (experimental SDK API) pause by snapshotting the filesystem; processes do not survive."
+      sources: [modal_docs_persistence, sandbox_sdk_capabilities]
+    snapshot:
+      supported: true
+      kind: filesystem_image
+      captures: {filesystem: "yes", processes: "no", memory: "no"}
+      on_restore: {filesystem: "yes", processes: "no", memory: "no"}
+      memory_snapshot_option: true
+      retention: "Filesystem snapshots 30 days by default; memory snapshots 7 days."
+      detail: "Filesystem snapshot saved as a Modal image; restored sandboxes boot from disk, processes do not continue. Memory snapshots save full execution state (open TCP connections closed)."
+      sources: [modal_docs_snapshots, sandbox_sdk_capabilities, computesdk_providers]
+    failure_recovery:
+      provider_behavior: unknown
+      detail: "Default sandbox lifetime 5 minutes unless a timeout is set; no automatic crash recovery documented in cited sources."
+      boxrouter_behavior: "BoxRouter retries or falls back to the next provider in the fallback chain."
+      sources: [sandbox_sdk_capabilities]
+    billing:
+      basis: per_second_active_cpu_memory
+      billing_unit_sec: 1
+      min_billable_sec: 1
+      min_billable_stated: false
+      cpu_core_second_usd: 0.00003942
+      vcpu_hour_usd: 0.070956
+      ram_gb_hour_usd: 0.024012
+      min_cpu_cores: 0.125
+      min_memory_mib: 128
+      per_invocation_usd: 0.0
+      detail: "Sandbox CPU $0.00003942 per physical core-second (a core is 2 vCPU equivalent, so $0.070956 per vCPU-hour) and memory $0.00000667 per GiB-second. Charged on the higher of request and usage. Minimum 0.125 cores and 128 MiB per sandbox."
+      sources: [modal_pricing, sandbox_sdk_capabilities]
+    limits:
+      max_session: "24 hours"
+      gpu: true
+      disk_configurable: false
+      sources: [sandbox_sdk_capabilities, computesdk_providers]
+    corrections_vs_previous_catalog:
+    adapter_gap:
+      - "Modal offers filesystem and memory snapshots, but the BoxRouter adapter does not implement snapshot(); catalog snapshot_support stays none."
+    catalog_pricing_discrepancies_not_changed:
+      - "Catalog vcpu 0.0472 / ram 0.0080 / per_invocation 0.0001 differ from modal.com/pricing sandbox rates (0.070956 per vCPU-hour / 0.024012 per GiB-hour). Left unchanged; billing above holds the published rates."

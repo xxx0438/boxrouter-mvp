@@ -1,0 +1,51 @@
+{
+  "provider": "local_process",
+  "evidence": "measured",
+  "measured_at": "2026-12-24T11:24:06.152652+00:00",
+  "host": "local box, Linux, BoxRouter local process adapter",
+  "runs": [
+    {
+      "spawn_ms": 0.1,
+      "exec_exit": 0,
+      "snapshot_restore_file_content": "before-snapshot",
+      "background_process_after_restore": "running"
+    },
+    {
+      "spawn_ms": 0.2,
+      "exec_exit": 0,
+      "snapshot_restore_file_content": "before-snapshot",
+      "background_process_after_restore": "running"
+    },
+    {
+      "spawn_ms": 0.2,
+      "exec_exit": 0,
+      "snapshot_restore_file_content": "before-snapshot",
+      "background_process_after_restore": "running"
+    },
+    {
+      "spawn_ms": 0.2,
+      "exec_exit": 0,
+      "snapshot_restore_file_content": "before-snapshot",
+      "background_process_after_restore": "running"
+    },
+    {
+      "spawn_ms": 0.2,
+      "exec_exit": 0,
+      "snapshot_restore_file_content": "before-snapshot",
+      "background_process_after_restore": "running"
+    }
+  ],
+  "summary": {
+    "spawn_ms_median": 0.2,
+    "catalog_cold_start_ms": 45,
+    "snapshot_restores_filesystem": true,
+    "background_process_still_running_after_restore": true
+  },
+  "interpretation": [
+    "Spawn latency is workspace directory creation only (median 0.2 ms over 5 runs); the catalog cold_start_ms of 45 is a declared prior, not this measurement.",
+    "Restoring a BoxRouter-managed snapshot brought probe.txt back to its content at snapshot time, so the snapshot restores the filesystem.",
+    "A background 'sleep 30' started after the snapshot was still running after restore. Restore only rewrites files; it neither captures nor stops processes. This confirms the snapshot does not include process or memory state.",
+    "Background processes outlived terminate() until they exited on their own (observed leftover 'sleep 30' processes for under a minute). Local process cleanup of detached children is a gap.",
+    "No cloud provider was contacted."
+  ]
+}

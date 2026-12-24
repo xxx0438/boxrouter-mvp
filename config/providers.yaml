@@ -1,6 +1,9 @@
 # BoxRouter Declarative Provider Spec & Pricing Catalog (v0.6)
 # Truthful capability declarations: snapshot_support distinguishes
-# 'native', 'boxrouter_managed', and 'none'. Unverified cloud snapshots are marked false.
+# 'native', 'boxrouter_managed', and 'none'. Here snapshot_support describes what the
+# BoxRouter adapter implements; what the provider itself offers (and what a snapshot
+# keeps) is recorded with sources in provider_capabilities.yaml.
+# 2026-12-24: daytona isolation corrected from microvm to container (default class).
 
 providers:
   - id: local_process
@@ -212,7 +215,9 @@ providers:
     endpoint: "https://app.daytona.io/api"
     api_key_env: "DAYTONA_API_KEY"
     os: linux
-    isolation: microvm
+    # Default Daytona sandbox class is a Linux container (daytona.io/docs sandboxes);
+    # only the Linux VM / Windows classes are full VMs.
+    isolation: container
     region: us-east
     hardware:
       max_vcpu: 8

@@ -34,4 +34,4 @@ where = ["."]
 include = ["boxrouter*"]
 
 [tool.setuptools.package-data]
-boxrouter = ["providers.yaml"]
+boxrouter = ["providers.yaml", "provider_capabilities.yaml"]

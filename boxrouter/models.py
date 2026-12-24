@@ -304,6 +304,11 @@ class ProviderSpec(CompatBaseModel):
     free_tier: FreeTierSpec = Field(default_factory=FreeTierSpec)
     privacy_zones: List[PrivacyZone] = Field(default_factory=lambda: [PrivacyZone.PUBLIC_CLOUD])
     sla_uptime: float = 0.99
+    # Detailed, sourced execution differences (isolation detail, pause/resume and
+    # snapshot survival, filesystem persistence, billing basis, failure recovery).
+    # Loaded from provider_capabilities.yaml by ProviderRegistry. Empty when a
+    # custom provider has no entry; unknown facts are then treated conservatively.
+    execution_profile: Dict[str, Any] = Field(default_factory=dict)
 
     def effective_isolation(self) -> IsolationLevel:
         if self.simulation or self.adapter == "local":
@@ -351,6 +356,18 @@ class SandboxRequest(CompatBaseModel):
     secret_refs: List[str] = Field(default_factory=list)
     files: Dict[str, str] = Field(default_factory=dict)
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    # Capability-scheduler requirements (hard filters). None = not required.
+    max_startup_latency_ms: Optional[float] = Field(default=None, ge=0)
+    min_reliability: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    # Expected billable runtime of the task. When unset, timeout_sec is used as an
+    # upper-bound estimate and the decision says so.
+    expected_duration_sec: Optional[float] = Field(default=None, gt=0)
+    require_filesystem_persistence: bool = False
+    require_memory_preserving_resume: bool = False
+    require_snapshot_memory: bool = False
+    # When True, providers whose deciding facts are only declared (not measured)
+    # are rejected.
+    require_measured_capabilities: bool = False
 
 
 class BatchTaskGroup(CompatBaseModel):
@@ -508,6 +525,17 @@ class CandidateScore(CompatBaseModel):
     observed_queue_wait_ms: float = 0.0
     rejection_reasons: List[str] = Field(default_factory=list)
     score_breakdown: Dict[str, float] = Field(default_factory=dict)
+    # Capability scheduler: total cost for this task under the provider's billing
+    # basis, the billing breakdown, startup latency and reliability used by the
+    # hard filters, and which deciding facts are declared vs measured.
+    total_cost_usd: Optional[float] = None
+    cost_breakdown: Dict[str, Any] = Field(default_factory=dict)
+    startup_latency_ms: Optional[float] = None
+    reliability: Optional[float] = None
+    reliability_source: str = "declared_sla"
+    passed_hard_filters: bool = False
+    not_selected_reason: Optional[str] = None
+    capability_evidence: Dict[str, str] = Field(default_factory=dict)
 
 
 class RouteDecision(CompatBaseModel):
@@ -518,6 +546,9 @@ class RouteDecision(CompatBaseModel):
     candidates: List[CandidateScore] = Field(default_factory=list)
     strategy: str = "balanced"
     explanation: str = ""
+    selection_rule: str = "hard_filters_then_lowest_total_cost"
+    cost_duration_basis: Optional[str] = None
+    excluded: Dict[str, List[str]] = Field(default_factory=dict)
     decided_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

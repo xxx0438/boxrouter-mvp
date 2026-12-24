@@ -11,116 +11,133 @@ from boxrouter.models import (
     RouteDecision,
     RoutingStrategy,
     SandboxRequest,
-    WorkloadProfile,
 )
 from boxrouter.registry import ProviderRegistry
 
 
-WORKLOAD_WEIGHTS: Dict[WorkloadProfile, Dict[str, float]] = {
-    WorkloadProfile.INTERACTIVE_AGENT: {
-        "latency": 0.45,
-        "cost": 0.25,
-        "reliability": 0.15,
-        "priority": 0.15,
-    },
-    WorkloadProfile.CI_BUILD: {
-        "latency": 0.20,
-        "cost": 0.45,
-        "reliability": 0.20,
-        "priority": 0.15,
-    },
-    WorkloadProfile.HEAVY_COMPUTE: {
-        "latency": 0.15,
-        "cost": 0.45,
-        "reliability": 0.25,
-        "priority": 0.15,
-    },
-    WorkloadProfile.COST_OPTIMIZED: {
-        "latency": 0.10,
-        "cost": 0.65,
-        "reliability": 0.15,
-        "priority": 0.10,
-    },
-}
+SELECTION_RULE = "hard_filters_then_lowest_total_cost"
 
-STRATEGY_WEIGHTS: Dict[RoutingStrategy, Dict[str, float]] = {
-    RoutingStrategy.COST_FIRST: {
-        "latency": 0.10,
-        "cost": 0.65,
-        "reliability": 0.15,
-        "priority": 0.10,
-    },
-    RoutingStrategy.LATENCY_FIRST: {
-        "latency": 0.60,
-        "cost": 0.15,
-        "reliability": 0.15,
-        "priority": 0.10,
-    },
-    RoutingStrategy.RELIABILITY_FIRST: {
-        "latency": 0.15,
-        "cost": 0.15,
-        "reliability": 0.60,
-        "priority": 0.10,
-    },
-    RoutingStrategy.LOCAL_FIRST: {
-        "latency": 0.25,
-        "cost": 0.35,
-        "reliability": 0.20,
-        "priority": 0.20,
-    },
-}
+
+def _tri(value: Any) -> str:
+    """Normalize a survival value to yes | no | frozen | unknown."""
+    if value is True:
+        return "yes"
+    if value is False:
+        return "no"
+    if value is None:
+        return "unknown"
+    v = str(value).strip().lower()
+    return v if v in ("yes", "no", "frozen", "unknown") else "unknown"
+
+
+def _survives(value: Any) -> bool:
+    return _tri(value) in ("yes", "frozen")
 
 
 class WorkloadAwareRouter:
     """
-    Data-Driven Multi-Objective Intelligent Router (v0.9).
+    Capability-aware scheduler: hard filters, then lowest total cost.
 
-    - Enforces truthful effective isolation and live transactional concurrency leases.
-    - Blends per-(provider_id, task_type) observed telemetry (cold start, queue wait,
-      success rate, actual cost) with static priors via Empirical-Bayes confidence
-      weighting so low-sample noise never hijacks routing.
-    - Supports user-configurable routing strategies (balanced, cost_first, latency_first,
-      reliability_first, local_first) and emits human-readable selection explanations.
+    Answers: given an agent task, which environment satisfies its security,
+    latency and reliability requirements at the lowest total cost?
+
+    1. Hard filters (never traded off against cost or a score):
+       - availability: enabled, allow/deny lists, circuit breaker / health
+       - security: privacy zone, untrusted-code policy, isolation floor, OS,
+         GPU and resource limits, duration limit, required capabilities,
+         filesystem persistence, memory-preserving resume, memory snapshots
+       - latency: max_startup_latency_ms against cold start + observed queue wait
+       - reliability: min_reliability against observed success rate (telemetry)
+         or the declared SLA when nothing was observed
+       - budget: max_cost_usd
+    2. Among providers that pass every hard filter, compute the total cost of
+       the task under each provider's own billing basis (minimum billable
+       duration, billing unit, per-invocation fee, CPU/RAM/GPU rates, free
+       credit) and pick the lowest. Ties break on startup latency, then
+       self-hosted preference (prefer_self_hosted or local_first, only as a
+       tie-break), startup latency, then priority, then provider id.
+    3. Every other provider is listed with the reason it was excluded or not
+       selected.
+
+    The previous weighted score of latency, cost, reliability and priority was
+    removed: it could select a provider that missed a latency or reliability
+    requirement when its combined score was higher.
     """
 
     def __init__(self, registry: ProviderRegistry, finops: Optional[Any] = None) -> None:
         self.registry = registry
         self.finops = finops
 
+    # ------------------------------------------------------------------ route
     def route(self, request: SandboxRequest) -> RouteDecision:
         candidates: List[CandidateScore] = []
-        eligible_candidates: List[CandidateScore] = []
+        passing: List[CandidateScore] = []
         self_hosted_saturated = False
         self_hosted_rejection_reasons: List[str] = []
+        duration_sec, duration_basis = self._cost_duration(request)
 
         for spec in self.registry.list_specs(enabled_only=False):
-            score, saturated = self._evaluate_candidate(spec, request)
+            score, saturated = self._evaluate_candidate(spec, request, duration_sec, duration_basis)
             candidates.append(score)
-            if score.eligible:
-                eligible_candidates.append(score)
+            if score.passed_hard_filters:
+                passing.append(score)
             elif spec.tier == ProviderTier.SELF_HOSTED and saturated:
                 self_hosted_saturated = True
                 self_hosted_rejection_reasons.append(f"{spec.id}: {', '.join(score.rejection_reasons)}")
 
-        eligible_candidates.sort(key=lambda c: c.total_score, reverse=True)
-        ineligible = [c for c in candidates if not c.eligible]
-        ordered_candidates = eligible_candidates + ineligible
+        specs = {s.id: s for s in self.registry.list_specs(enabled_only=False)}
+        prefer_self_hosted = bool(request.prefer_self_hosted) or (
+            request.routing_strategy == RoutingStrategy.LOCAL_FIRST
+        )
+        passing.sort(
+            key=lambda c: (
+                round(float(c.total_cost_usd or 0.0), 9),
+                0 if (prefer_self_hosted and specs[c.provider_id].tier == ProviderTier.SELF_HOSTED) else 1,
+                float(c.startup_latency_ms or 0.0),
+                -int(specs[c.provider_id].priority),
+                c.provider_id,
+            )
+        )
+        excluded_list = [c for c in candidates if not c.passed_hard_filters]
+        ordered = passing + excluded_list
 
-        if not eligible_candidates:
+        excluded: Dict[str, List[str]] = {}
+        for c in excluded_list:
+            excluded[c.provider_id] = list(c.rejection_reasons)
+
+        if not passing:
             return RouteDecision(
                 selected_provider=None,
                 fallback_chain=[],
                 burst_triggered=False,
                 burst_reason="no_eligible_provider",
-                candidates=ordered_candidates,
+                candidates=ordered,
                 strategy=request.routing_strategy.value,
-                explanation="No eligible provider satisfied all isolation, resource, privacy, and budget constraints.",
+                selection_rule=SELECTION_RULE,
+                cost_duration_basis=duration_basis,
+                excluded=excluded,
+                explanation=(
+                    "No provider passed every hard filter (security, resources, latency, reliability, budget). "
+                    + self._format_excluded(excluded)
+                ).strip(),
             )
 
-        winner = eligible_candidates[0]
-        winner_spec = self.registry.get_spec(winner.provider_id)
-        prefer_local = request.prefer_self_hosted or request.routing_strategy == RoutingStrategy.LOCAL_FIRST
-        burst_triggered = prefer_local and winner_spec.tier != ProviderTier.SELF_HOSTED
+        winner = passing[0]
+        for i, c in enumerate(passing):
+            c.eligible = True
+            if i > 0:
+                c_cost = float(c.total_cost_usd or 0.0)
+                w_cost = float(winner.total_cost_usd or 0.0)
+                if c_cost > w_cost:
+                    c.not_selected_reason = "higher_total_cost($%.6f>$%.6f)" % (c_cost, w_cost)
+                else:
+                    c.not_selected_reason = "tie_on_cost_lost_tiebreak(self_hosted_preference_startup_latency_or_priority)"
+                excluded[c.provider_id] = [c.not_selected_reason]
+        for c in excluded_list:
+            c.eligible = False
+
+        winner_spec = specs[winner.provider_id]
+        burst_triggered = bool(request.prefer_self_hosted) and winner_spec.tier != ProviderTier.SELF_HOSTED
         burst_reason = None
         if burst_triggered:
             if self_hosted_saturated:
@@ -128,50 +145,150 @@ class WorkloadAwareRouter:
             else:
                 burst_reason = "self_hosted_ineligible_for_workload_constraints"
 
-        explanation = self._build_explanation(winner, eligible_candidates[1] if len(eligible_candidates) > 1 else None, request)
-
         return RouteDecision(
             selected_provider=winner.provider_id,
-            fallback_chain=[c.provider_id for c in eligible_candidates[1:]],
+            fallback_chain=[c.provider_id for c in passing[1:]],
             burst_triggered=burst_triggered,
             burst_reason=burst_reason,
-            candidates=ordered_candidates,
+            candidates=ordered,
             strategy=request.routing_strategy.value,
-            explanation=explanation,
+            selection_rule=SELECTION_RULE,
+            cost_duration_basis=duration_basis,
+            excluded=excluded,
+            explanation=self._build_explanation(winner, passing, excluded, request, duration_sec, duration_basis),
         )
+
+    # ------------------------------------------------------------ explanation
+    @staticmethod
+    def _format_excluded(excluded: Dict[str, List[str]]) -> str:
+        if not excluded:
+            return ""
+        return "Excluded: " + "; ".join(f"{pid} [{', '.join(rs)}]" for pid, rs in excluded.items()) + "."
 
     def _build_explanation(
         self,
         winner: CandidateScore,
-        runner_up: Optional[CandidateScore],
+        passing: List[CandidateScore],
+        excluded: Dict[str, List[str]],
         request: SandboxRequest,
+        duration_sec: float,
+        duration_basis: str,
     ) -> str:
-        task_label = request.task_type.value if request.task_type else request.workload.value
-        w_rel = f"{winner.observed_success_rate * 100:.1f}%" if winner.observed_success_rate is not None else "prior"
+        reqs = ["isolation>=%s" % request.min_isolation.value]
+        if request.max_startup_latency_ms is not None:
+            reqs.append("startup<=%.0fms" % request.max_startup_latency_ms)
+        if request.min_reliability is not None:
+            reqs.append("reliability>=%.4f" % request.min_reliability)
         base = (
-            f"Selected '{winner.provider_id}' (score={winner.total_score:.2f}, strategy={request.routing_strategy.value}, "
-            f"task_type={task_label}): est_cost=${winner.effective_cost_usd:.5f}, "
-            f"latency={winner.cold_start_ms + winner.observed_queue_wait_ms:.0f}ms, "
-            f"success={w_rel} (samples={winner.telemetry_sample_count}, conf={winner.telemetry_confidence:.2f})"
+            "Selected '%s' by %s: %d provider(s) passed all hard filters (%s); "
+            "lowest total cost $%.6f for %.0fs (%s), startup=%.0fms, reliability=%.4f (%s)"
+            % (
+                winner.provider_id,
+                SELECTION_RULE,
+                len(passing),
+                ", ".join(reqs),
+                float(winner.total_cost_usd or 0.0),
+                duration_sec,
+                duration_basis,
+                float(winner.startup_latency_ms or 0.0),
+                float(winner.reliability or 0.0),
+                winner.reliability_source,
+            )
         )
-        if runner_up is None:
-            return base + "; only eligible provider."
-        r_rel = f"{runner_up.observed_success_rate * 100:.1f}%" if runner_up.observed_success_rate is not None else "prior"
-        delta = round(winner.total_score - runner_up.total_score, 2)
-        return (
-            base
-            + f" over runner-up '{runner_up.provider_id}' (score={runner_up.total_score:.2f}, +{delta:.2f} pts; "
-            f"runner-up cost=${runner_up.effective_cost_usd:.5f}, "
-            f"latency={runner_up.cold_start_ms + runner_up.observed_queue_wait_ms:.0f}ms, "
-            f"success={r_rel}, samples={runner_up.telemetry_sample_count})."
-        )
+        if winner.uses_free_tier:
+            base += ", free tier/credit applied"
+        evidence = winner.capability_evidence
+        if evidence:
+            base += "; evidence: " + ", ".join("%s=%s" % (k, v) for k, v in sorted(evidence.items()))
+        if request.routing_strategy.value != "balanced":
+            base += (
+                "; routing_strategy=%s is recorded only: latency and reliability act as hard filters, not weights"
+                % request.routing_strategy.value
+            )
+        return (base + ". " + self._format_excluded(excluded)).strip()
 
+    # ------------------------------------------------------------------- cost
+    @staticmethod
+    def _cost_duration(request: SandboxRequest) -> Tuple[float, str]:
+        if request.expected_duration_sec is not None:
+            return float(request.expected_duration_sec), "expected_duration_sec"
+        return float(request.timeout_sec), "timeout_sec_upper_bound(expected_duration_sec not given)"
+
+    @staticmethod
+    def compute_total_cost(
+        spec: ProviderSpec, request: SandboxRequest, duration_sec: float
+    ) -> Tuple[float, Dict[str, Any]]:
+        """Total cost of one task under the provider's billing basis."""
+        pricing = spec.pricing
+        profile_billing = (spec.execution_profile or {}).get("billing", {}) or {}
+        # Published billing basis from provider_capabilities.yaml wins over the
+        # catalog pricing when present (the catalog still feeds batch planning).
+        def _rate(key: str, fallback: float) -> float:
+            v = profile_billing.get(key)
+            return float(fallback) if v is None else float(v)
+
+        unit = max(1, int(_rate("billing_unit_sec", pricing.billing_unit_sec or 1)))
+        minimum = max(0, int(_rate("min_billable_sec", pricing.min_billable_sec or 0)))
+        vcpu_rate = _rate("vcpu_hour_usd", pricing.vcpu_hour_usd)
+        ram_rate = _rate("ram_gb_hour_usd", pricing.ram_gb_hour_usd)
+        invocation_rate = _rate("per_invocation_usd", pricing.per_invocation_usd)
+        billed = max(float(duration_sec), float(minimum))
+        billed = math.ceil(billed / unit) * unit
+
+        vcpu = float(request.vcpu)
+        ram = float(request.ram_gb)
+        notes: List[str] = []
+        vcpu_billed = vcpu
+        min_cores = profile_billing.get("min_cpu_cores")
+        if min_cores:
+            # Modal bills physical cores; 1 core = 2 vCPU equivalent.
+            cores = max(vcpu / 2.0, float(min_cores))
+            vcpu_billed = cores * 2.0
+            if vcpu_billed != vcpu:
+                notes.append("cpu raised to provider minimum %s cores" % min_cores)
+        min_mem = profile_billing.get("min_memory_mib")
+        if min_mem and ram < float(min_mem) / 1024.0:
+            ram = float(min_mem) / 1024.0
+            notes.append("memory raised to provider minimum %s MiB" % min_mem)
+
+        hours = billed / 3600.0
+        cpu_cost = vcpu_billed * vcpu_rate * hours
+        ram_cost = ram * ram_rate * hours
+        gpu_cost = float(pricing.gpu_hour_usd) * hours if request.gpu else 0.0
+        invocation = invocation_rate
+        total = invocation + cpu_cost + ram_cost + gpu_cost
+        if profile_billing.get("storage_gb_hour_usd"):
+            notes.append("storage billed separately by provider; disk size not part of the request, not included")
+        breakdown: Dict[str, Any] = {
+            "billing_basis": profile_billing.get("basis", "catalog_pricing"),
+            "billing_evidence": "declared",
+            "rate_source": "provider_capabilities.yaml" if profile_billing.get("vcpu_hour_usd") is not None or profile_billing.get("basis") == "none_self_hosted" else "providers.yaml",
+            "vcpu_hour_usd": vcpu_rate,
+            "ram_gb_hour_usd": ram_rate,
+            "requested_duration_sec": round(float(duration_sec), 3),
+            "billable_sec": billed,
+            "min_billable_sec": minimum,
+            "billing_unit_sec": unit,
+            "billed_vcpu": vcpu_billed,
+            "billed_ram_gb": ram,
+            "cpu_cost_usd": round(cpu_cost, 8),
+            "memory_cost_usd": round(ram_cost, 8),
+            "gpu_cost_usd": round(gpu_cost, 8),
+            "per_invocation_usd": invocation,
+            "notes": notes,
+        }
+        return round(total, 8), breakdown
+
+    # -------------------------------------------------------------- candidate
     def _evaluate_candidate(
-        self, spec: ProviderSpec, request: SandboxRequest
+        self, spec: ProviderSpec, request: SandboxRequest, duration_sec: float, duration_basis: str
     ) -> Tuple[CandidateScore, bool]:
         reasons: List[str] = []
         saturated = False
+        profile = spec.execution_profile or {}
+        default_evidence = str(profile.get("evidence_default", "unknown")) if profile else "unknown"
 
+        # availability
         if not spec.enabled:
             reasons.append("provider_disabled")
         if request.allow_providers is not None and spec.id not in request.allow_providers:
@@ -181,9 +298,9 @@ class WorkloadAwareRouter:
         if spec.enabled and not self.registry.is_available(spec.id):
             reasons.append("circuit_open_or_unhealthy")
 
+        # security
         if request.privacy_zone not in spec.privacy_zones:
             reasons.append(f"privacy_zone_unsupported({request.privacy_zone.value})")
-
         eff_iso = spec.effective_isolation()
         if request.untrusted_code:
             if not spec.capabilities.supports_untrusted_code or spec.simulation or spec.adapter == "local":
@@ -191,6 +308,7 @@ class WorkloadAwareRouter:
         if ISOLATION_RANK[eff_iso] < ISOLATION_RANK[request.min_isolation]:
             reasons.append(f"isolation_below_min({eff_iso.value}<{request.min_isolation.value})")
 
+        # OS / resources
         if spec.os.lower() != request.os.lower():
             reasons.append(f"os_mismatch({spec.os}!={request.os})")
         if request.vcpu > spec.hardware.max_vcpu:
@@ -204,24 +322,80 @@ class WorkloadAwareRouter:
                 reasons.append(f"gpu_unsupported({request.gpu})")
             elif gpu_upper == "ANY" and not supported:
                 reasons.append("no_gpu_available")
-
         if request.timeout_sec > spec.limits.max_duration_sec:
             reasons.append(f"timeout_exceeds_limit({request.timeout_sec}>{spec.limits.max_duration_sec})")
         for cap in request.required_capabilities:
             if not getattr(spec.capabilities, cap, False):
                 reasons.append(f"missing_capability({cap})")
 
+        # capability semantics (differences kept visible, unknown fails closed)
+        evidence: Dict[str, str] = {}
+        if request.require_filesystem_persistence:
+            fs = profile.get("filesystem", {}) or {}
+            val = _tri(fs.get("survives_stop"))
+            evidence["filesystem_persistence"] = str(fs.get("evidence", default_evidence)) if fs else "unknown"
+            if val != "yes":
+                reasons.append(f"filesystem_not_persistent_across_stop({val})")
+        if request.require_memory_preserving_resume:
+            pr = profile.get("pause_resume", {}) or {}
+            mem = _tri((pr.get("on_resume", {}) or {}).get("memory"))
+            evidence["pause_resume"] = default_evidence if pr else "unknown"
+            if not pr.get("supported") or not _survives(mem):
+                reasons.append(f"resume_does_not_preserve_memory(memory={mem})")
+        if request.require_snapshot_memory:
+            sn = profile.get("snapshot", {}) or {}
+            mem = _tri((sn.get("captures", {}) or {}).get("memory"))
+            evidence["snapshot"] = default_evidence if sn else "unknown"
+            if not sn.get("supported") or mem != "yes":
+                reasons.append(f"snapshot_does_not_capture_memory(memory={mem})")
+        if not evidence:
+            evidence["capabilities"] = default_evidence
+        if request.require_measured_capabilities and any(v != "measured" for v in evidence.values()):
+            reasons.append(
+                "capabilities_not_measured(" + ",".join("%s=%s" % (k, v) for k, v in sorted(evidence.items())) + ")"
+            )
+        if spec.simulation:
+            evidence["runtime"] = "simulation"
+
+        # capacity
         state = self.registry.get_state(spec.id)
         if state.active_sandboxes >= spec.limits.max_concurrent:
             reasons.append(f"concurrency_saturated({state.active_sandboxes}/{spec.limits.max_concurrent})")
             saturated = True
 
-        est_cost = spec.pricing.estimate_cost_usd(
-            vcpu=request.vcpu,
-            ram_gb=request.ram_gb,
-            duration_sec=request.timeout_sec,
-            gpu=request.gpu,
-        )
+        # latency (hard filter when requested)
+        task_type_key = request.task_type.value if request.task_type else request.workload.value
+        telemetry = self.finops.get_telemetry(spec.id, task_type_key) if self.finops is not None else None
+        sample_count = telemetry.sample_count if telemetry else 0
+        confidence = telemetry.confidence if telemetry else 0.0
+        prior_cold_ms = float(state.observed_cold_start_ms or spec.hardware.cold_start_ms)
+        obs_queue_ms = telemetry.avg_queue_wait_ms if telemetry else 0.0
+        obs_success = telemetry.success_rate if telemetry else None
+        if telemetry and sample_count > 0:
+            cold_ms = (1.0 - confidence) * prior_cold_ms + confidence * telemetry.avg_cold_start_ms
+        else:
+            cold_ms = prior_cold_ms
+        startup_ms = cold_ms + obs_queue_ms
+        if request.max_startup_latency_ms is not None and startup_ms > request.max_startup_latency_ms:
+            reasons.append(
+                "startup_latency_exceeds_max(%.0fms>%.0fms)" % (startup_ms, request.max_startup_latency_ms)
+            )
+
+        # reliability (hard filter when requested)
+        if telemetry and sample_count > 0:
+            reliability = (1.0 - confidence) * float(spec.sla_uptime) + confidence * float(telemetry.success_rate)
+            reliability_source = "observed_blended(samples=%d,conf=%.2f)" % (sample_count, confidence)
+        else:
+            reliability = float(spec.sla_uptime)
+            reliability_source = "declared_sla"
+        if request.min_reliability is not None and reliability < request.min_reliability:
+            reasons.append(
+                "reliability_below_min(%.4f<%.4f,%s)" % (reliability, request.min_reliability, reliability_source)
+            )
+
+        # cost under provider billing basis
+        total_cost, breakdown = self.compute_total_cost(spec, request, duration_sec)
+        breakdown["duration_basis"] = duration_basis
         avail_free = self.registry.available_free_credit_usd(spec.id)
         can_use_free_tier = False
         if spec.free_tier.kind == "unlimited_local":
@@ -230,115 +404,39 @@ class WorkloadAwareRouter:
             request.use_free_tier_first
             and spec.free_tier.kind in ("monthly_credit", "one_time_credit")
             and state.active_sandboxes < spec.free_tier.max_free_concurrent
-            and avail_free >= est_cost
+            and avail_free >= total_cost
         ):
             can_use_free_tier = True
-
-        effective_cost = 0.0 if can_use_free_tier else est_cost
+        effective_cost = 0.0 if can_use_free_tier else total_cost
+        breakdown["free_tier_applied"] = can_use_free_tier
         if request.max_cost_usd is not None and effective_cost > request.max_cost_usd:
             reasons.append(f"cost_exceeds_budget({effective_cost}>{request.max_cost_usd})")
 
-        # Per-(provider, task_type) observed telemetry with Empirical-Bayes shrinkage
-        task_type_key = request.task_type.value if request.task_type else request.workload.value
-        telemetry = self.finops.get_telemetry(spec.id, task_type_key) if self.finops is not None else None
-
-        prior_cold_ms = float(state.observed_cold_start_ms or spec.hardware.cold_start_ms)
-        prior_success = float(spec.sla_uptime)
-        sample_count = telemetry.sample_count if telemetry else 0
-        confidence = telemetry.confidence if telemetry else 0.0
-        obs_queue_ms = telemetry.avg_queue_wait_ms if telemetry else 0.0
-        obs_success = telemetry.success_rate if telemetry else None
-
-        if telemetry and sample_count > 0:
-            blended_cold_ms = (1.0 - confidence) * prior_cold_ms + confidence * telemetry.avg_cold_start_ms
-            blended_success = (1.0 - confidence) * prior_success + confidence * telemetry.success_rate
-            if not can_use_free_tier and telemetry.avg_cost_usd > 0:
-                blended_cost = (1.0 - confidence) * effective_cost + confidence * telemetry.avg_cost_usd
-            else:
-                blended_cost = effective_cost
-        else:
-            blended_cold_ms = prior_cold_ms
-            blended_success = prior_success
-            blended_cost = effective_cost
-
-        total_latency_ms = blended_cold_ms + (confidence * obs_queue_ms)
-
-        if reasons:
-            return (
-                CandidateScore(
-                    provider_id=spec.id,
-                    eligible=False,
-                    total_score=0.0,
-                    estimated_cost_usd=est_cost,
-                    effective_cost_usd=effective_cost,
-                    uses_free_tier=can_use_free_tier,
-                    is_burst=(spec.tier != ProviderTier.SELF_HOSTED),
-                    cold_start_ms=round(blended_cold_ms, 2),
-                    telemetry_sample_count=sample_count,
-                    telemetry_confidence=confidence,
-                    observed_success_rate=obs_success,
-                    observed_queue_wait_ms=round(obs_queue_ms, 2),
-                    rejection_reasons=reasons,
-                ),
-                saturated,
-            )
-
-        if request.routing_strategy == RoutingStrategy.BALANCED:
-            weights = WORKLOAD_WEIGHTS[request.workload]
-        else:
-            weights = STRATEGY_WEIGHTS[request.routing_strategy]
-
-        latency_score = 100.0 / (1.0 + (total_latency_ms / 1000.0))
-        cost_score = 100.0 / (1.0 + (blended_cost * 25.0))
-        if can_use_free_tier and spec.tier != ProviderTier.SELF_HOSTED and spec.free_tier.kind == "monthly_credit":
-            cost_score = min(100.0, cost_score + 4.0)
-
-        reliability_score = blended_success * 100.0
-        priority_score = min(100.0, max(0.0, float(spec.priority)))
-
-        base_score = (
-            weights["latency"] * latency_score
-            + weights["cost"] * cost_score
-            + weights["reliability"] * reliability_score
-            + weights["priority"] * priority_score
-        )
-        local_pref = request.prefer_self_hosted or request.routing_strategy == RoutingStrategy.LOCAL_FIRST
-        hybrid_bonus = 24.0 if (request.routing_strategy == RoutingStrategy.LOCAL_FIRST and spec.tier == ProviderTier.SELF_HOSTED) else (
-            18.0 if (local_pref and spec.tier == ProviderTier.SELF_HOSTED) else 0.0
-        )
-        utilization = state.active_sandboxes / max(1, spec.limits.max_concurrent)
-        load_penalty = utilization * 10.0
-
-        # Small UCB-like exploration bonus only when telemetry is active and sample count is low
-        exploration_bonus = 0.0
-        if self.finops is not None and sample_count < 5:
-            exploration_bonus = round(min(2.0, 2.0 / math.sqrt(sample_count + 1)), 2)
-
-        total_score = round(base_score + hybrid_bonus + exploration_bonus - load_penalty, 3)
-
+        passed = not reasons
         return (
             CandidateScore(
                 provider_id=spec.id,
-                eligible=True,
-                total_score=total_score,
-                estimated_cost_usd=est_cost,
+                eligible=passed,
+                # Compatibility field: negative total cost, so higher means cheaper.
+                # It never overrides a hard filter.
+                total_score=round(-effective_cost, 8) if passed else 0.0,
+                estimated_cost_usd=total_cost,
                 effective_cost_usd=effective_cost,
                 uses_free_tier=can_use_free_tier,
                 is_burst=(spec.tier != ProviderTier.SELF_HOSTED),
-                cold_start_ms=round(blended_cold_ms, 2),
+                cold_start_ms=round(cold_ms, 2),
                 telemetry_sample_count=sample_count,
                 telemetry_confidence=confidence,
                 observed_success_rate=obs_success,
                 observed_queue_wait_ms=round(obs_queue_ms, 2),
-                score_breakdown={
-                    "latency": round(latency_score, 2),
-                    "cost": round(cost_score, 2),
-                    "reliability": round(reliability_score, 2),
-                    "priority": round(priority_score, 2),
-                    "hybrid_bonus": round(hybrid_bonus, 2),
-                    "exploration_bonus": round(exploration_bonus, 2),
-                    "load_penalty": round(-load_penalty, 2),
-                },
+                rejection_reasons=reasons,
+                total_cost_usd=effective_cost,
+                cost_breakdown=breakdown,
+                startup_latency_ms=round(startup_ms, 2),
+                reliability=round(reliability, 6),
+                reliability_source=reliability_source,
+                passed_hard_filters=passed,
+                capability_evidence=evidence,
             ),
-            False,
+            saturated,
         )

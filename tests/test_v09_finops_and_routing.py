@@ -182,7 +182,9 @@ class TestV09FinOpsAndRouting(unittest.TestCase):
             baseline = br.explain_route(req_agent)
             self.assertIsNotNone(baseline.selected_provider)
             self.assertIn("Selected", baseline.explanation)
-            self.assertIn("over runner-up", baseline.explanation)
+            # Updated 2026-12-24: selection is hard filters then lowest total cost.
+            self.assertIn("hard_filters_then_lowest_total_cost", baseline.explanation)
+            self.assertEqual(baseline.selection_rule, "hard_filters_then_lowest_total_cost")
 
             winner = baseline.selected_provider
             other = "daytona" if winner == "e2b" else "e2b"
@@ -218,8 +220,18 @@ class TestV09FinOpsAndRouting(unittest.TestCase):
                     succeeded=True,
                 )
 
-            shifted = br.explain_route(req_agent)
+            # Updated 2026-12-24: observed failures lower the reliability estimate;
+            # they exclude the degraded provider only when the task states a
+            # reliability requirement (hard filter), not through a score weight.
+            degraded = br.explain_route(req_agent)
+            w_cand = next(c for c in degraded.candidates if c.provider_id == winner)
+            o_cand = next(c for c in degraded.candidates if c.provider_id == other)
+            self.assertLess(w_cand.reliability, o_cand.reliability)
+            req_rel = req_agent.model_copy(deep=True)
+            req_rel.min_reliability = round((w_cand.reliability + o_cand.reliability) / 2.0, 6)
+            shifted = br.explain_route(req_rel)
             self.assertEqual(shifted.selected_provider, other)
+            self.assertTrue(any(r.startswith("reliability_below_min") for r in shifted.excluded[winner]))
             self.assertIn(other, shifted.explanation)
             self.assertIn(winner, shifted.explanation)
 

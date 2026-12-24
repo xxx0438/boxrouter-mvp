@@ -1,0 +1,58 @@
+{
+  "generated_at": "2026-12-24T11:16:27.366310+00:00",
+  "evidence": "measured",
+  "note": "Read-only probes. A provider without credentials is recorded as not contacted.",
+  "providers": {
+    "e2b": {
+      "credential_env_vars": [
+        "E2B_API_KEY"
+      ],
+      "present": {
+        "E2B_API_KEY": false
+      },
+      "all_present": false,
+      "sdk_installed": false,
+      "sdk_module": "e2b",
+      "contacted": false,
+      "measured": null,
+      "missing_credentials": [
+        "E2B_API_KEY"
+      ]
+    },
+    "daytona": {
+      "credential_env_vars": [
+        "DAYTONA_API_KEY"
+      ],
+      "present": {
+        "DAYTONA_API_KEY": false
+      },
+      "all_present": false,
+      "sdk_installed": false,
+      "sdk_module": "daytona_sdk",
+      "contacted": false,
+      "measured": null,
+      "missing_credentials": [
+        "DAYTONA_API_KEY"
+      ]
+    },
+    "modal": {
+      "credential_env_vars": [
+        "MODAL_TOKEN_ID",
+        "MODAL_TOKEN_SECRET"
+      ],
+      "present": {
+        "MODAL_TOKEN_ID": false,
+        "MODAL_TOKEN_SECRET": false
+      },
+      "all_present": false,
+      "sdk_installed": false,
+      "sdk_module": "modal",
+      "contacted": false,
+      "measured": null,
+      "missing_credentials": [
+        "MODAL_TOKEN_ID",
+        "MODAL_TOKEN_SECRET"
+      ]
+    }
+  }
+}

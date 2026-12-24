@@ -516,6 +516,10 @@ class TaskRecord(CompatBaseModel):
     queue_wait_ms: Optional[float] = None
     startup_latency_ms: Optional[float] = None
     exec_latency_ms: Optional[float] = None
+    # Persisted so execution can re-check current tenant egress for untrusted work.
+    # None/missing on legacy rows: recover from job.plan shard task_type when possible.
+    task_type: Optional[TaskType] = None
+    untrusted_code: Optional[bool] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -664,6 +668,9 @@ class AgentSessionRecord(CompatBaseModel):
     max_idle_sec: int = 1800
     max_duration_sec: int = 14400
     last_snapshot_id: Optional[str] = None
+    # Persisted so resume/exec re-check current tenant egress. None = legacy unknown.
+    task_type: Optional[TaskType] = None
+    untrusted_code: Optional[bool] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_activity_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     closed_at: Optional[datetime] = None

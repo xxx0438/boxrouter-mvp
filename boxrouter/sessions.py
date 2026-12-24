@@ -14,6 +14,7 @@ from boxrouter.models import (
     SessionExecutionRecord,
     SessionState,
     SnapshotRecord,
+    TaskType,
     WorkspaceRecord,
     WorkspaceState,
 )
@@ -207,6 +208,8 @@ class SessionManager:
                 ("resume_reservation_id", "TEXT"),
                 ("resume_sandbox_id", "TEXT"),
                 ("resume_restored", "INTEGER NOT NULL DEFAULT 0"),
+                ("task_type", "TEXT"),
+                ("untrusted_code", "INTEGER"),
             ):
                 if col not in sess_cols:
                     conn.add_column_if_missing("agent_sessions", col, ddl)
@@ -333,7 +336,9 @@ class SessionManager:
         ws = self.get_workspace(workspace_id, tenant_id=tenant_id)
         if not ws:
             raise PermissionError(f"Workspace '{workspace_id}' not found for tenant '{tenant_id}'")
-        req = (request or SandboxRequest()).model_copy(deep=True)
+        from boxrouter.batch_optimizer import apply_task_type_security
+
+        req = apply_task_type_security((request or SandboxRequest()).model_copy(deep=True))
         req.workspace_id = workspace_id
         req.template_version = ws.template_version
         if req.project_id == "default" and ws.project_id and ws.project_id != "default":
@@ -358,6 +363,8 @@ class SessionManager:
             max_idle_sec=max_idle_sec,
             max_duration_sec=max_duration_sec,
             last_snapshot_id=ws.last_snapshot_id,
+            task_type=req.task_type,
+            untrusted_code=bool(req.untrusted_code),
             created_at=now,
             last_activity_at=now,
         )
@@ -386,8 +393,8 @@ class SessionManager:
                     session_id, tenant_id, project_id, agent_id, workspace_id, provider_id, sandbox_id,
                     state, pause_strategy, vcpu, ram_gb, gpu, image, template_version,
                     max_idle_sec, max_duration_sec, last_snapshot_id,
-                    created_at, last_activity_at, closed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, last_activity_at, closed_at, task_type, untrusted_code
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     tenant_id = excluded.tenant_id,
                     project_id = excluded.project_id,
@@ -407,7 +414,9 @@ class SessionManager:
                     last_snapshot_id = excluded.last_snapshot_id,
                     created_at = excluded.created_at,
                     last_activity_at = excluded.last_activity_at,
-                    closed_at = excluded.closed_at
+                    closed_at = excluded.closed_at,
+                    task_type = excluded.task_type,
+                    untrusted_code = excluded.untrusted_code
                 """,
                 (
                     s.session_id,
@@ -430,6 +439,8 @@ class SessionManager:
                     s.created_at.isoformat(),
                     s.last_activity_at.isoformat(),
                     s.closed_at.isoformat() if s.closed_at else None,
+                    s.task_type.value if s.task_type else None,
+                    (None if s.untrusted_code is None else (1 if s.untrusted_code else 0)),
                 ),
             )
 
@@ -464,6 +475,16 @@ class SessionManager:
                 max_idle_sec=int(row["max_idle_sec"]),
                 max_duration_sec=int(row["max_duration_sec"]),
                 last_snapshot_id=row["last_snapshot_id"],
+                task_type=(
+                    TaskType(row["task_type"])
+                    if "task_type" in row.keys() and row["task_type"]
+                    else None
+                ),
+                untrusted_code=(
+                    bool(row["untrusted_code"])
+                    if "untrusted_code" in row.keys() and row["untrusted_code"] is not None
+                    else None
+                ),
                 created_at=datetime.fromisoformat(row["created_at"]),
                 last_activity_at=datetime.fromisoformat(row["last_activity_at"]),
                 closed_at=datetime.fromisoformat(row["closed_at"]) if row["closed_at"] else None,
@@ -489,6 +510,33 @@ class SessionManager:
         sess = self._require_tenant_session(session_id, tenant_id)
         if sess.state != SessionState.ACTIVE or not sess.sandbox_id:
             raise RuntimeError(f"Session '{session_id}' is in state '{sess.state.value}', not active")
+
+        untrusted = bool(sess.untrusted_code) if sess.untrusted_code is not None else False
+        if sess.task_type == TaskType.UNTRUSTED_CODE_EVAL:
+            untrusted = True
+        if untrusted:
+            from boxrouter.batch_optimizer import apply_task_type_security
+            from boxrouter.policy import PolicyViolationError
+
+            check_req = apply_task_type_security(
+                SandboxRequest(
+                    task_type=sess.task_type,
+                    untrusted_code=True,
+                    vcpu=sess.vcpu,
+                    ram_gb=sess.ram_gb,
+                    gpu=sess.gpu,
+                    image=sess.image,
+                    workspace_id=sess.workspace_id,
+                    template_version=sess.template_version,
+                    allow_providers=[sess.provider_id],
+                )
+            )
+            pol = self._router.policy.enforce(tenant_id=tenant_id, request=check_req)
+            if sess.provider_id not in pol.allowed_providers:
+                raise PolicyViolationError(
+                    f"Provider '{sess.provider_id}' is not allowed by current tenant policy",
+                    policy_decision=pol,
+                )
 
         res = self._router.exec(sess.sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
         now = datetime.now(timezone.utc)
@@ -883,6 +931,9 @@ class SessionManager:
                     from boxrouter.finops import BudgetExceededError
                     from boxrouter.policy import PolicyViolationError
 
+                    untrusted = bool(sess.untrusted_code) if sess.untrusted_code is not None else False
+                    if sess.task_type == TaskType.UNTRUSTED_CODE_EVAL:
+                        untrusted = True
                     req = SandboxRequest(
                         project_id=sess_project_id,
                         agent_id=sess_agent_id,
@@ -893,7 +944,11 @@ class SessionManager:
                         workspace_id=sess.workspace_id,
                         template_version=sess.template_version,
                         allow_providers=[sess.provider_id],
+                        task_type=sess.task_type,
+                        untrusted_code=untrusted,
                     )
+                    from boxrouter.batch_optimizer import apply_task_type_security
+                    req = apply_task_type_security(req)
                     pol_dec = self._router.policy.enforce(tenant_id=tenant_id, request=req)
                     if sess.provider_id not in pol_dec.allowed_providers:
                         raise PolicyViolationError(
@@ -970,6 +1025,9 @@ class SessionManager:
                     snap = self.get_snapshot(sess.last_snapshot_id, tenant_id=tenant_id)
                     if not snap:
                         raise RuntimeError(f"Snapshot '{sess.last_snapshot_id}' missing for session resume")
+                    untrusted = bool(sess.untrusted_code) if sess.untrusted_code is not None else False
+                    if sess.task_type == TaskType.UNTRUSTED_CODE_EVAL:
+                        untrusted = True
                     req = SandboxRequest(
                         project_id=sess_project_id,
                         agent_id=sess_agent_id,
@@ -980,7 +1038,11 @@ class SessionManager:
                         workspace_id=sess.workspace_id,
                         template_version=sess.template_version,
                         allow_providers=[sess.provider_id],
+                        task_type=sess.task_type,
+                        untrusted_code=untrusted,
                     )
+                    from boxrouter.batch_optimizer import apply_task_type_security
+                    req = apply_task_type_security(req)
                     # N-1: persist the rebuilt sandbox id on the session row BEFORE spawn(), so a
                     # crash inside spawn() (after the sandbox row is saved, before its cost
                     # record) still lets recovery find and terminate the orphan.

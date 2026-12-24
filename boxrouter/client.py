@@ -618,6 +618,10 @@ class BoxRouter:
                 self.store.bind_lease_sandbox(lease_id, sandbox_id)
                 lease_bound = True
 
+                meta = dict(req.metadata or {})
+                meta["boxrouter_untrusted_code"] = bool(req.untrusted_code)
+                if req.task_type is not None:
+                    meta["boxrouter_task_type"] = req.task_type.value
                 record = SandboxRecord(
                     sandbox_id=sandbox_id,
                     tenant_id=tenant_id,
@@ -640,7 +644,7 @@ class BoxRouter:
                     created_at=now,
                     expires_at=now + timedelta(seconds=req.timeout_sec),
                     route_decision=decision,
-                    metadata=req.metadata,
+                    metadata=meta,
                 )
                 # Record the id before the write commits: if save_sandbox commits and then
                 # raises (or a BaseException lands between the commit and the next line),
@@ -813,6 +817,39 @@ class BoxRouter:
         rec = self._require_record(sandbox_id)
         if rec.state != SandboxState.RUNNING:
             raise AdapterError(f"Sandbox '{sandbox_id}' is in state '{rec.state.value}', not running")
+        # Re-check current tenant egress for untrusted sandboxes (policy may have
+        # tightened since spawn). Legacy sandboxes without the metadata flag cannot
+        # be classified and are not refused without evidence.
+        meta = rec.metadata or {}
+        is_untrusted = bool(meta.get("boxrouter_untrusted_code"))
+        tt_raw = meta.get("boxrouter_task_type")
+        if tt_raw == "untrusted_code_eval":
+            is_untrusted = True
+        if is_untrusted:
+            from boxrouter.batch_optimizer import apply_task_type_security
+            from boxrouter.models import TaskType
+
+            tt = TaskType(tt_raw) if tt_raw else TaskType.UNTRUSTED_CODE_EVAL
+            check_req = apply_task_type_security(
+                SandboxRequest(
+                    task_type=tt,
+                    untrusted_code=True,
+                    vcpu=rec.vcpu,
+                    ram_gb=rec.ram_gb,
+                    gpu=rec.gpu,
+                    image=rec.image,
+                    workspace_id=rec.workspace_id,
+                    allow_providers=[rec.provider_id],
+                    min_isolation=rec.isolation,
+                    privacy_zone=rec.privacy_zone,
+                )
+            )
+            pol = self.policy.enforce(tenant_id=rec.tenant_id, request=check_req)
+            if rec.provider_id not in pol.allowed_providers:
+                raise PolicyViolationError(
+                    f"Provider '{rec.provider_id}' is not allowed by current tenant policy",
+                    policy_decision=pol,
+                )
         rule = self.policy.get_tenant_policy(rec.tenant_id)
         if timeout_sec > rule.max_timeout_sec:
             self.store.log_event(

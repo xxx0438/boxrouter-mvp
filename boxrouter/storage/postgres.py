@@ -124,6 +124,8 @@ POSTGRES_MIGRATIONS: List[tuple[int, str, str]] = [
             queue_wait_ms DOUBLE PRECISION,
             startup_latency_ms DOUBLE PRECISION,
             exec_latency_ms DOUBLE PRECISION,
+            task_type TEXT,
+            untrusted_code INTEGER,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );

@@ -81,6 +81,7 @@ def run(
 @click.option("--min-isolation", type=click.Choice([i.value for i in IsolationLevel]), default="process")
 @click.option("--privacy", type=click.Choice([p.value for p in PrivacyZone]), default="public_cloud")
 @click.option("--cap", "caps", multiple=True, help="Required capability (e.g. pause_resume, snapshot).")
+@click.option("--tenant-id", default="default", help="Tenant ID for policy (including egress) evaluation.")
 def route(
     workload: str,
     vcpu: int,
@@ -89,6 +90,7 @@ def route(
     min_isolation: str,
     privacy: str,
     caps: tuple[str, ...],
+    tenant_id: str,
 ) -> None:
     """Dry-run single-sandbox routing decision and print candidate score breakdown."""
     resolved_db = os.environ.get("BOXROUTER_DB_PATH") or "boxrouter_control_plane.db"
@@ -103,7 +105,7 @@ def route(
             privacy_zone=PrivacyZone(privacy),
             required_capabilities=list(caps),
         )
-        decision = router.explain_route(req)
+        decision = router.explain_route(req, tenant_id=tenant_id)
         click.echo(json.dumps(decision.model_dump(mode="json"), indent=2))
     finally:
         router.close()
@@ -115,12 +117,14 @@ def route(
 @click.option("--active-sec", type=int, default=5)
 @click.option("--idle-sec", type=int, default=0)
 @click.option("--no-self-hosted", is_flag=True)
+@click.option("--tenant-id", default="default", help="Tenant ID for policy (including egress) evaluation.")
 def batch_plan(
     task_type: str,
     count: int,
     active_sec: int,
     idle_sec: int,
     no_self_hosted: bool,
+    tenant_id: str,
 ) -> None:
     """Compute a cost-optimal multi-provider split & invocation-mode plan for large batches."""
     resolved_db = os.environ.get("BOXROUTER_DB_PATH") or "boxrouter_control_plane.db"
@@ -138,7 +142,7 @@ def batch_plan(
             ],
             prefer_self_hosted=not no_self_hosted,
         )
-        plan = router.plan_batch(req)
+        plan = router.plan_batch(req, tenant_id=tenant_id)
         click.echo(json.dumps(plan.model_dump(mode="json"), indent=2))
     finally:
         router.close()

@@ -21,6 +21,7 @@ from boxrouter.models import (
     SandboxRequest,
     TaskRecord,
     TaskStatus,
+    TaskType,
     WorkloadProfile,
 )
 
@@ -165,6 +166,7 @@ class DurableScheduler:
                     else:
                         cmd = f"echo ok_{sh.shard_id}_{i}"
                     task_id = f"tsk_{uuid.uuid4().hex[:14]}"
+                    prof = TASK_PROFILES[grp.task_type]
                     rows.append((
                         task_id,
                         job_id,
@@ -188,6 +190,8 @@ class DurableScheduler:
                         est_per_task,
                         now_iso,
                         now_iso,
+                        grp.task_type.value,
+                        1 if prof.untrusted_code else 0,
                     ))
                     task_reservations.append({
                         "reservation_id": f"bres_tsk_{task_id}",
@@ -536,6 +540,8 @@ class DurableScheduler:
                 self._requeue_for_capacity(t, "provider_quota_busy")
             return
 
+        job = self._router.store.get_job(head.job_id)
+        untrusted, task_type = self._resolve_task_security(head, job)
         req = SandboxRequest(
             workload=WorkloadProfile.COST_OPTIMIZED,
             project_id=head.project_id,
@@ -549,8 +555,27 @@ class DurableScheduler:
             network_policy_version=head.network_policy_version,
             min_isolation=spec.effective_isolation(),
             allow_providers=[head.provider_id],
+            task_type=task_type,
+            untrusted_code=untrusted,
             metadata={"job_id": head.job_id, "shard_id": head.shard_id, "batch_size": len(allowed_tasks)},
         )
+        if untrusted:
+            from boxrouter.batch_optimizer import apply_task_type_security
+            from boxrouter.policy import PolicyViolationError
+
+            check_req = apply_task_type_security(req)
+            try:
+                pol = self._router.policy.enforce(tenant_id=head.tenant_id, request=check_req)
+                if head.provider_id not in pol.allowed_providers:
+                    raise PolicyViolationError(
+                        f"Provider '{head.provider_id}' is not allowed by current tenant policy",
+                        policy_decision=pol,
+                    )
+            except PolicyViolationError as exc:
+                err = str(exc)
+                for t in allowed_tasks:
+                    self._fail_task_policy(t, f"bres_tsk_{t.task_id}", err)
+                return
         t_start = time.perf_counter()
         batch_sbx_id = f"batch_{head.shard_id}_{uuid.uuid4().hex[:6]}"
         try:
@@ -637,6 +662,56 @@ class DurableScheduler:
         finally:
             self._router.registry.release_capacity(head.provider_id, total_est, 0.0, False, lease_id=lease_id)
 
+    def _resolve_task_security(
+        self, task: TaskRecord, job: Optional[JobRecord]
+    ) -> tuple[bool, Optional[TaskType]]:
+        """Return (untrusted_code, task_type) for execution-time policy re-check.
+
+        Prefer columns persisted on the task. For legacy rows without those
+        columns, recover task_type from the job plan shard when possible.
+        If the row cannot be classified, return untrusted=False so trusted
+        queued work is not broken without evidence.
+        """
+        from boxrouter.batch_optimizer import TASK_PROFILES
+
+        task_type = task.task_type
+        untrusted = task.untrusted_code
+        if task_type is None and job is not None and job.plan is not None:
+            for sh in job.plan.shards:
+                if sh.shard_id == task.shard_id:
+                    task_type = sh.task_type
+                    break
+        if untrusted is None and task_type is not None:
+            prof = TASK_PROFILES.get(task_type)
+            if prof is not None:
+                untrusted = bool(prof.untrusted_code)
+        if untrusted is None:
+            untrusted = False
+        return bool(untrusted), task_type
+
+    def _fail_task_policy(self, task: TaskRecord, task_res_id: str, err: str) -> None:
+        self._router.finops.release_budget_reservation(task_res_id)
+        self._router.store.complete_task(
+            task.task_id,
+            TaskStatus.FAILED,
+            1,
+            "",
+            err,
+            0.0,
+            0.0,
+            CostSource.RUNTIME_MEASURED,
+            failure_category="policy_denied",
+            final_error=err,
+        )
+        self._router.store.log_event(
+            action="policy_denied",
+            tenant_id=task.tenant_id,
+            job_id=task.job_id,
+            provider_id=task.provider_id,
+            status="denied",
+            details={"task_id": task.task_id, "reason": err, "phase": "task_execute"},
+        )
+
     def _execute_claimed_task(self, task: TaskRecord, worker_id: str, use_warm_pool: bool) -> None:
         task_res_id = f"bres_tsk_{task.task_id}"
         job = self._router.store.get_job(task.job_id)
@@ -650,6 +725,7 @@ class DurableScheduler:
         now = datetime.now(timezone.utc)
         queue_wait_ms = max(0.0, round((now - task.created_at).total_seconds() * 1000.0, 2))
         spec = self._router.registry.get_spec(task.provider_id)
+        untrusted, task_type = self._resolve_task_security(task, job)
         req = SandboxRequest(
             workload=WorkloadProfile.COST_OPTIMIZED,
             project_id=task.project_id,
@@ -663,12 +739,31 @@ class DurableScheduler:
             network_policy_version=task.network_policy_version,
             min_isolation=spec.effective_isolation(),
             allow_providers=[task.provider_id],
+            task_type=task_type,
+            untrusted_code=untrusted,
             metadata={
                 "job_id": task.job_id,
                 "task_id": task.task_id,
                 "mode": task.invocation_mode.value,
             },
         )
+        # Re-check current tenant egress before any provider call. Refuse without
+        # retry when the assigned provider cannot enforce restricted egress.
+        if untrusted:
+            from boxrouter.batch_optimizer import apply_task_type_security
+            from boxrouter.policy import PolicyViolationError
+
+            check_req = apply_task_type_security(req)
+            try:
+                pol = self._router.policy.enforce(tenant_id=task.tenant_id, request=check_req)
+                if task.provider_id not in pol.allowed_providers:
+                    raise PolicyViolationError(
+                        f"Provider '{task.provider_id}' is not allowed by current tenant policy",
+                        policy_decision=pol,
+                    )
+            except PolicyViolationError as exc:
+                self._fail_task_policy(task, task_res_id, str(exc))
+                return
 
         t_start = time.perf_counter()
         # T-3: bind this claimed task's reservation for spawn()/warm_pool.acquire() through
@@ -818,7 +913,12 @@ class DurableScheduler:
                     self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
 
             except Exception as exc:
+                from boxrouter.policy import PolicyViolationError
+
                 err_str = str(exc)
+                if isinstance(exc, PolicyViolationError):
+                    self._fail_task_policy(task, task_res_id, err_str)
+                    return
                 if self._is_capacity_wait(exc, err_str):
                     # Provider capacity is temporarily busy (e.g. more parallel tasks than
                     # max_concurrent). This is back-pressure, not a task failure, so keep

@@ -240,7 +240,7 @@ class BoxRouterMCPServer:
                 privacy_zone=PrivacyZone(args.get("privacy_zone", "public_cloud")),
                 required_capabilities=list(args.get("required_capabilities", [])),
             )
-            return self.router.explain_route(req).model_dump(mode="json")
+            return self.router.explain_route(req, tenant_id=tenant_id).model_dump(mode="json")
 
         if name == "plan_batch_optimization":
             req = BatchRequest(
@@ -255,7 +255,7 @@ class BoxRouterMCPServer:
                 ],
                 prefer_self_hosted=bool(args.get("prefer_self_hosted", True)),
             )
-            return self.router.plan_batch(req).model_dump(mode="json")
+            return self.router.plan_batch(req, tenant_id=tenant_id).model_dump(mode="json")
 
         if name == "run_in_sandbox":
             req = SandboxRequest(

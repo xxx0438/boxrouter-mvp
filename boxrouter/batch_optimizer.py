@@ -647,6 +647,16 @@ class BatchCostOptimizer:
                     not spec.capabilities.supports_untrusted_code or spec.simulation or spec.adapter == "local"
                 ):
                     reasons.append("untrusted_code_policy_rejected")
+                # When tenant policy emptied allow_providers for an untrusted group
+                # (egress hard reject), also name the egress reason — not_in_allow_providers
+                # alone does not explain why.
+                if (
+                    untrusted_code
+                    and "not_in_allow_providers" in reasons
+                    and not getattr(spec.capabilities, "supports_egress_policy", False)
+                    and "egress_policy_not_enforced_by_provider" not in reasons
+                ):
+                    reasons.append("egress_policy_not_enforced_by_provider")
                 eff_iso = spec.effective_isolation()
                 if ISOLATION_RANK[eff_iso] < ISOLATION_RANK[min_iso]:
                     reasons.append(f"isolation_below_min({eff_iso.value}<{min_iso.value})")

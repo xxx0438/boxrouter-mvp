@@ -19,6 +19,7 @@ from boxrouter.models import (
     SandboxRecord,
     SandboxState,
     TaskRecord,
+    TaskType,
     TaskStatus,
 )
 from boxrouter.security import redact_dict, redact_text
@@ -206,6 +207,8 @@ class GovernanceStore:
                     queue_wait_ms REAL,
                     startup_latency_ms REAL,
                     exec_latency_ms REAL,
+                    task_type TEXT,
+                    untrusted_code INTEGER,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -304,6 +307,8 @@ class GovernanceStore:
             ("jobs", "agent_id", "TEXT NOT NULL DEFAULT 'default'"),
             ("tasks", "project_id", "TEXT NOT NULL DEFAULT 'default'"),
             ("tasks", "agent_id", "TEXT NOT NULL DEFAULT 'default'"),
+            ("tasks", "task_type", "TEXT"),
+            ("tasks", "untrusted_code", "INTEGER"),
         ]
         self._conn.execute(
             """
@@ -920,8 +925,8 @@ class GovernanceStore:
                         network_policy_version, shard_id, provider_id, invocation_mode,
                         command, vcpu, ram_gb, gpu, image, avg_idle_sec,
                         status, attempt, max_retries, estimated_cost_usd,
-                        cost_source, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'estimated_only', ?, ?)
+                        cost_source, created_at, updated_at, task_type, untrusted_code
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'estimated_only', ?, ?, ?, ?)
                     """,
                     task_rows,
                 )
@@ -1335,6 +1340,16 @@ class GovernanceStore:
             queue_wait_ms=r["queue_wait_ms"],
             startup_latency_ms=r["startup_latency_ms"],
             exec_latency_ms=r["exec_latency_ms"],
+            task_type=(
+                TaskType(r["task_type"])
+                if "task_type" in r.keys() and r["task_type"]
+                else None
+            ),
+            untrusted_code=(
+                bool(r["untrusted_code"])
+                if "untrusted_code" in r.keys() and r["untrusted_code"] is not None
+                else None
+            ),
             created_at=datetime.fromisoformat(r["created_at"]),
             updated_at=datetime.fromisoformat(r["updated_at"]),
         )

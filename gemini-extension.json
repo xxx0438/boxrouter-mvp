@@ -1,0 +1,13 @@
+{
+  "name": "boxrouter",
+  "version": "1.0.0",
+  "description": "Local stdio MCP server for BoxRouter sandbox routing, batch planning, provider listing, and sandbox execution.",
+  "mcpServers": {
+    "boxrouter": {
+      "command": "python3",
+      "args": [
+        "${extensionPath}/plugin/run_mcp.py"
+      ]
+    }
+  }
+}

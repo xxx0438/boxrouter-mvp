@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.xxx0438/boxrouter",
+  "title": "BoxRouter",
+  "description": "Local stdio MCP server for BoxRouter sandbox routing, batch planning, and provider listing.",
+  "repository": {
+    "url": "https://github.com/xxx0438/boxrouter-mvp",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "websiteUrl": "https://github.com/xxx0438/boxrouter-mvp"
+}

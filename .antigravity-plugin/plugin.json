@@ -1,0 +1,24 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "boxrouter",
+  "displayName": "BoxRouter",
+  "version": "1.0.0",
+  "description": "Local stdio MCP server for BoxRouter, a provider-neutral sandbox control plane: explain routing, plan batch optimization, list providers, and run commands in sandboxes. Personal noncommercial use.",
+  "suggestedPrompts": [
+    "List the sandbox providers BoxRouter knows about and show which are healthy",
+    "Explain which provider BoxRouter would route an interactive agent workload with 2 vCPU and 4 GB RAM to",
+    "Plan a cost-optimized split for a batch of 50 lightweight script tasks"
+  ],
+  "author": {
+    "name": "Yizhi Liu"
+  },
+  "repository": "https://github.com/xxx0438/boxrouter-mvp",
+  "license": "LicenseRef-Personal-Noncommercial",
+  "keywords": [
+    "boxrouter",
+    "mcp",
+    "sandbox",
+    "routing",
+    "agents"
+  ]
+}

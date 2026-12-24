@@ -1,0 +1,10 @@
+{
+  "name": "boxrouter",
+  "version": "1.0.0",
+  "description": "Local stdio MCP server for BoxRouter, a provider-neutral sandbox control plane: explain routing, plan batch optimization, list providers, and run commands in sandboxes. Personal noncommercial use.",
+  "author": {
+    "name": "Yizhi Liu"
+  },
+  "repository": "https://github.com/xxx0438/boxrouter-mvp",
+  "license": "LicenseRef-Personal-Noncommercial"
+}

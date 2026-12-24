@@ -289,7 +289,18 @@ class BatchCostOptimizer:
         per_box = pricing.per_invocation_usd + hourly * ((active_billable + idle_billable) / 3600.0)
         return round(call_count * per_box, 6), call_count
 
-    def plan_batch(self, request: BatchRequest, allow_queued_overflow: bool = True) -> BatchPlan:
+    def plan_batch(
+        self,
+        request: BatchRequest,
+        allow_queued_overflow: bool = True,
+        tenant_egress_restricted: Optional[bool] = None,
+    ) -> BatchPlan:
+        """Plan a batch.
+
+        tenant_egress_restricted: True when the tenant policy applied to this
+        plan restricts egress (deny_all / allowlist). Used only for exclusion
+        notes; None means unknown and no egress reason is added to notes.
+        """
         rem_slots: Dict[str, int] = {}
         rem_free_slots: Dict[str, int] = {}
         rem_free_credit: Dict[str, float] = {}
@@ -528,7 +539,8 @@ class BatchCostOptimizer:
                 )
                 notes.extend(
                     self._explain_group_exclusions(
-                        group, vcpu, ram_gb, gpu, min_iso, untrusted, eligible, rem_slots
+                        group, vcpu, ram_gb, gpu, min_iso, untrusted, eligible, rem_slots,
+                        tenant_egress_restricted=tenant_egress_restricted,
                     )
                 )
 
@@ -617,6 +629,7 @@ class BatchCostOptimizer:
         untrusted_code: bool,
         eligible: List[ProviderSpec],
         rem_slots: Dict[str, int],
+        tenant_egress_restricted: Optional[bool] = None,
     ) -> List[str]:
         """Explain why each provider was not used for calls left unallocated.
 
@@ -648,10 +661,13 @@ class BatchCostOptimizer:
                 ):
                     reasons.append("untrusted_code_policy_rejected")
                 # When tenant policy emptied allow_providers for an untrusted group
-                # (egress hard reject), also name the egress reason — not_in_allow_providers
-                # alone does not explain why.
+                # because of the egress hard reject, also name the egress reason —
+                # not_in_allow_providers alone does not explain why. Only when the
+                # tenant egress is actually restricted; a group's own allow_providers
+                # or denied providers can also produce not_in_allow_providers.
                 if (
                     untrusted_code
+                    and tenant_egress_restricted is True
                     and "not_in_allow_providers" in reasons
                     and not getattr(spec.capabilities, "supports_egress_policy", False)
                     and "egress_policy_not_enforced_by_provider" not in reasons

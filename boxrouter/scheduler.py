@@ -669,8 +669,10 @@ class DurableScheduler:
 
         Prefer columns persisted on the task. For legacy rows without those
         columns, recover task_type from the job plan shard when possible.
-        If the row cannot be classified, return untrusted=False so trusted
-        queued work is not broken without evidence.
+        If the row cannot be classified at all, treat it as untrusted when the
+        tenant's current egress is restricted (deny_all / allowlist), so it is
+        not run as trusted without evidence; under unrestricted egress it runs
+        as before.
         """
         from boxrouter.batch_optimizer import TASK_PROFILES
 
@@ -686,7 +688,15 @@ class DurableScheduler:
             if prof is not None:
                 untrusted = bool(prof.untrusted_code)
         if untrusted is None:
-            untrusted = False
+            # Legacy row with no stored security fields and no plan shard to
+            # recover from: it cannot be shown to be trusted. Under restricted
+            # tenant egress (deny_all / allowlist) treat it as untrusted so it is
+            # not silently run on a provider that cannot enforce egress. Under
+            # unrestricted egress it keeps running as before.
+            from boxrouter.policy import EgressMode
+
+            mode = self._router.policy.get_tenant_policy(task.tenant_id).default_egress.mode
+            untrusted = mode in (EgressMode.DENY_ALL, EgressMode.ALLOWLIST)
         return bool(untrusted), task_type
 
     def _fail_task_policy(self, task: TaskRecord, task_res_id: str, err: str) -> None:

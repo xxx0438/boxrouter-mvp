@@ -511,12 +511,18 @@ class SessionManager:
         if sess.state != SessionState.ACTIVE or not sess.sandbox_id:
             raise RuntimeError(f"Session '{session_id}' is in state '{sess.state.value}', not active")
 
-        untrusted = bool(sess.untrusted_code) if sess.untrusted_code is not None else False
-        if sess.task_type == TaskType.UNTRUSTED_CODE_EVAL:
-            untrusted = True
+        # Legacy sessions (created before ff080d5) have no flag; classify them
+        # from finops task_type evidence recorded for their sandbox.
+        untrusted = self._router.classify_session_untrusted(sess)
         if untrusted:
             from boxrouter.batch_optimizer import apply_task_type_security
             from boxrouter.policy import PolicyViolationError
+
+            # Same check as BoxRouter.exec: refuses and stops the sandbox when
+            # current tenant egress cannot be enforced by its provider.
+            _sbx_rec = self._router.store.get_sandbox(sess.sandbox_id)
+            if _sbx_rec is not None:
+                self._router._enforce_sandbox_egress(_sbx_rec)
 
             check_req = apply_task_type_security(
                 SandboxRequest(
@@ -931,9 +937,7 @@ class SessionManager:
                     from boxrouter.finops import BudgetExceededError
                     from boxrouter.policy import PolicyViolationError
 
-                    untrusted = bool(sess.untrusted_code) if sess.untrusted_code is not None else False
-                    if sess.task_type == TaskType.UNTRUSTED_CODE_EVAL:
-                        untrusted = True
+                    untrusted = self._router.classify_session_untrusted(sess)
                     req = SandboxRequest(
                         project_id=sess_project_id,
                         agent_id=sess_agent_id,
@@ -1025,9 +1029,7 @@ class SessionManager:
                     snap = self.get_snapshot(sess.last_snapshot_id, tenant_id=tenant_id)
                     if not snap:
                         raise RuntimeError(f"Snapshot '{sess.last_snapshot_id}' missing for session resume")
-                    untrusted = bool(sess.untrusted_code) if sess.untrusted_code is not None else False
-                    if sess.task_type == TaskType.UNTRUSTED_CODE_EVAL:
-                        untrusted = True
+                    untrusted = self._router.classify_session_untrusted(sess)
                     req = SandboxRequest(
                         project_id=sess_project_id,
                         agent_id=sess_agent_id,

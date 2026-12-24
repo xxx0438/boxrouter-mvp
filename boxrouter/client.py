@@ -279,7 +279,15 @@ class BoxRouter:
     ) -> BatchPlan:
         """Plan a batch. By default applies tenant policy so untrusted groups agree with spawn."""
         req = self.apply_tenant_policy_to_batch(request, tenant_id=tenant_id) if apply_tenant_policy else request
-        return self.batch_optimizer.plan_batch(req, allow_queued_overflow=allow_queued_overflow)
+        restricted: Optional[bool] = None
+        if apply_tenant_policy:
+            from boxrouter.policy import EgressMode
+
+            mode = self.policy.get_tenant_policy(tenant_id).default_egress.mode
+            restricted = mode in (EgressMode.DENY_ALL, EgressMode.ALLOWLIST)
+        return self.batch_optimizer.plan_batch(
+            req, allow_queued_overflow=allow_queued_overflow, tenant_egress_restricted=restricted
+        )
 
     def submit_job(
         self,
@@ -807,6 +815,173 @@ class BoxRouter:
             return persisted_secrets, False
         return [], undecryptable
 
+    # ------------------------------------------------------------------
+    # Egress classification of admitted sandboxes / sessions
+    # ------------------------------------------------------------------
+    def _finops_task_types_for_sandboxes(self, sandbox_ids: List[Optional[str]]) -> List[str]:
+        ids = [s for s in sandbox_ids if s]
+        if not ids:
+            return []
+        marks = ",".join("?" for _ in ids)
+        try:
+            with self.store._lock:
+                rows = self.store._conn.execute(
+                    f"SELECT task_type FROM finops_cost_records WHERE sandbox_id IN ({marks})",
+                    tuple(ids),
+                ).fetchall()
+        except Exception:
+            return []
+        out: List[str] = []
+        for row in rows:
+            try:
+                out.append(str(row["task_type"]))
+            except Exception:
+                out.append(str(row[0]))
+        return out
+
+    def _session_rows_for_sandbox(self, sandbox_id: str) -> List[Dict[str, Any]]:
+        """Sessions that use this sandbox (current, or a snapshot-rebuild target)."""
+        try:
+            with self.store._lock:
+                cols = self.store._conn.columns("agent_sessions")
+                if "resume_sandbox_id" in cols:
+                    rows = self.store._conn.execute(
+                        "SELECT * FROM agent_sessions WHERE sandbox_id = ? OR resume_sandbox_id = ?",
+                        (sandbox_id, sandbox_id),
+                    ).fetchall()
+                else:
+                    rows = self.store._conn.execute(
+                        "SELECT * FROM agent_sessions WHERE sandbox_id = ?", (sandbox_id,)
+                    ).fetchall()
+                return [{k: row[k] for k in row.keys()} for row in rows]
+        except Exception:
+            return []
+
+    def classify_sandbox_untrusted(self, rec: SandboxRecord) -> bool:
+        """Whether an admitted sandbox runs untrusted code.
+
+        Evidence, in order:
+        - sandbox metadata written at spawn (ff080d5 and later);
+        - the owning session's persisted task_type / untrusted_code (ff080d5 and later);
+        - finops_cost_records.task_type recorded against the sandbox id at spawn
+          (available for sandboxes created before ff080d5). task_type
+          untrusted_code_eval is reliable evidence of untrusted code. A bare
+          untrusted_code=True without a task type is recorded as
+          interactive_agent, the same as trusted interactive work, so it is not
+          treated as evidence.
+        Without evidence the sandbox is not classified as untrusted.
+        """
+        meta = rec.metadata or {}
+        if "boxrouter_untrusted_code" in meta or "boxrouter_task_type" in meta:
+            return bool(meta.get("boxrouter_untrusted_code")) or meta.get("boxrouter_task_type") == "untrusted_code_eval"
+        sbx_ids: List[Optional[str]] = [rec.sandbox_id]
+        for srow in self._session_rows_for_sandbox(rec.sandbox_id):
+            tt = srow.get("task_type")
+            flag = srow.get("untrusted_code")
+            if tt == "untrusted_code_eval" or (flag is not None and bool(flag)):
+                return True
+            if tt is not None or flag is not None:
+                # Session created on ff080d5+ and recorded as trusted.
+                return False
+            sbx_ids.extend([srow.get("sandbox_id"), srow.get("resume_sandbox_id")])
+        return "untrusted_code_eval" in self._finops_task_types_for_sandboxes(sbx_ids)
+
+    def classify_session_untrusted(self, sess: Any) -> bool:
+        """Whether a session runs untrusted code (see classify_sandbox_untrusted)."""
+        if sess.untrusted_code is not None or sess.task_type is not None:
+            if bool(sess.untrusted_code):
+                return True
+            from boxrouter.models import TaskType
+
+            return sess.task_type == TaskType.UNTRUSTED_CODE_EVAL
+        sbx_ids: List[Optional[str]] = [sess.sandbox_id]
+        if sess.sandbox_id:
+            rec = self.store.get_sandbox(sess.sandbox_id)
+            if rec is not None:
+                meta = rec.metadata or {}
+                if "boxrouter_untrusted_code" in meta or "boxrouter_task_type" in meta:
+                    return bool(meta.get("boxrouter_untrusted_code")) or meta.get("boxrouter_task_type") == "untrusted_code_eval"
+        for srow in self._session_rows_for_sandbox(sess.sandbox_id) if sess.sandbox_id else []:
+            sbx_ids.append(srow.get("resume_sandbox_id"))
+        return "untrusted_code_eval" in self._finops_task_types_for_sandboxes(sbx_ids)
+
+    def _egress_refusal_reason(self, tenant_id: str, provider_id: str, pol: Any) -> bool:
+        reasons = (getattr(pol, "rejected_providers", None) or {}).get(provider_id, [])
+        return "egress_policy_not_enforced_by_provider" in reasons
+
+    def _stop_refused_untrusted_sandbox(self, rec: SandboxRecord) -> None:
+        """Stop an untrusted sandbox refused by current tenant egress.
+
+        Terminates only this sandbox so code already running inside it stops,
+        and marks it so upload/download stay blocked. Other sandboxes are untouched.
+        """
+        try:
+            fresh = self.store.get_sandbox(rec.sandbox_id) or rec
+            meta = dict(fresh.metadata or {})
+            if not meta.get("boxrouter_egress_blocked"):
+                meta["boxrouter_egress_blocked"] = True
+                fresh.metadata = meta
+                self.store.save_sandbox(fresh)
+        except Exception:
+            pass
+        try:
+            self.terminate(rec.sandbox_id, reason="egress_policy_refused")
+        except Exception:
+            pass
+        self.store.log_event(
+            action="egress_policy_refused",
+            tenant_id=rec.tenant_id,
+            sandbox_id=rec.sandbox_id,
+            provider_id=rec.provider_id,
+            status="denied",
+            details={"reason": "egress_policy_not_enforced_by_provider", "stopped": True},
+        )
+
+    def _enforce_sandbox_egress(self, rec: SandboxRecord) -> None:
+        """Refuse (and stop) an untrusted sandbox if current tenant egress cannot be enforced."""
+        meta = rec.metadata or {}
+        if meta.get("boxrouter_egress_blocked"):
+            raise PolicyViolationError(
+                f"Sandbox '{rec.sandbox_id}' was stopped: current tenant egress policy cannot be enforced by provider '{rec.provider_id}'"
+            )
+        if not self.classify_sandbox_untrusted(rec):
+            return
+        from boxrouter.batch_optimizer import apply_task_type_security
+        from boxrouter.models import TaskType
+
+        check_req = apply_task_type_security(
+            SandboxRequest(
+                task_type=TaskType.UNTRUSTED_CODE_EVAL,
+                untrusted_code=True,
+                vcpu=rec.vcpu,
+                ram_gb=rec.ram_gb,
+                gpu=rec.gpu,
+                image=rec.image,
+                workspace_id=rec.workspace_id,
+                allow_providers=[rec.provider_id],
+                min_isolation=rec.isolation,
+                privacy_zone=rec.privacy_zone,
+            )
+        )
+        try:
+            pol = self.policy.enforce(tenant_id=rec.tenant_id, request=check_req)
+            refused = rec.provider_id not in pol.allowed_providers
+        except PolicyViolationError as exc:
+            pol = exc.policy_decision
+            refused = True
+            exc_saved = exc
+        else:
+            exc_saved = None
+        if refused:
+            if self._egress_refusal_reason(rec.tenant_id, rec.provider_id, pol):
+                self._stop_refused_untrusted_sandbox(rec)
+            if exc_saved is not None:
+                raise exc_saved
+            raise PolicyViolationError(
+                f"Provider '{rec.provider_id}' is not allowed by current tenant policy",
+                policy_decision=pol,
+            )
+
     def exec(
         self,
         sandbox_id: str,
@@ -818,38 +993,9 @@ class BoxRouter:
         if rec.state != SandboxState.RUNNING:
             raise AdapterError(f"Sandbox '{sandbox_id}' is in state '{rec.state.value}', not running")
         # Re-check current tenant egress for untrusted sandboxes (policy may have
-        # tightened since spawn). Legacy sandboxes without the metadata flag cannot
-        # be classified and are not refused without evidence.
-        meta = rec.metadata or {}
-        is_untrusted = bool(meta.get("boxrouter_untrusted_code"))
-        tt_raw = meta.get("boxrouter_task_type")
-        if tt_raw == "untrusted_code_eval":
-            is_untrusted = True
-        if is_untrusted:
-            from boxrouter.batch_optimizer import apply_task_type_security
-            from boxrouter.models import TaskType
-
-            tt = TaskType(tt_raw) if tt_raw else TaskType.UNTRUSTED_CODE_EVAL
-            check_req = apply_task_type_security(
-                SandboxRequest(
-                    task_type=tt,
-                    untrusted_code=True,
-                    vcpu=rec.vcpu,
-                    ram_gb=rec.ram_gb,
-                    gpu=rec.gpu,
-                    image=rec.image,
-                    workspace_id=rec.workspace_id,
-                    allow_providers=[rec.provider_id],
-                    min_isolation=rec.isolation,
-                    privacy_zone=rec.privacy_zone,
-                )
-            )
-            pol = self.policy.enforce(tenant_id=rec.tenant_id, request=check_req)
-            if rec.provider_id not in pol.allowed_providers:
-                raise PolicyViolationError(
-                    f"Provider '{rec.provider_id}' is not allowed by current tenant policy",
-                    policy_decision=pol,
-                )
+        # tightened since spawn). Legacy sandboxes are classified from session
+        # columns or finops task_type evidence; without evidence they are not refused.
+        self._enforce_sandbox_egress(rec)
         rule = self.policy.get_tenant_policy(rec.tenant_id)
         if timeout_sec > rule.max_timeout_sec:
             self.store.log_event(
@@ -932,6 +1078,7 @@ class BoxRouter:
 
     def upload_file(self, sandbox_id: str, remote_path: str, content: bytes) -> None:
         rec = self._require_record(sandbox_id)
+        self._enforce_sandbox_egress(rec)
         self._adapters[rec.provider_id].upload_file(rec.provider_sandbox_id, remote_path, content)
         self.store.log_event(
             action="upload_file",
@@ -943,6 +1090,7 @@ class BoxRouter:
 
     def download_file(self, sandbox_id: str, remote_path: str) -> bytes:
         rec = self._require_record(sandbox_id)
+        self._enforce_sandbox_egress(rec)
         data = self._adapters[rec.provider_id].download_file(rec.provider_sandbox_id, remote_path)
         self.store.log_event(
             action="download_file",

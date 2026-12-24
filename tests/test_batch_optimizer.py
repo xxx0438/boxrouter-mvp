@@ -91,7 +91,9 @@ class TestBatchCostOptimizer(unittest.TestCase):
                 by_group.setdefault(s.group_id, []).append(s)
             self.assertEqual(by_group["scripts"][0].assigned_vcpu, 1)
             self.assertEqual(by_group["scripts"][0].invocation_mode, InvocationMode.WARM_POOL_REUSE)
-            self.assertEqual(by_group["agents"][0].invocation_mode, InvocationMode.PAUSE_RESUME_SESSION)
+            # Updated 2026-12-24: E2B paused billing is unknown, so paused idle is priced
+            # as running and pause/resume ties ephemeral; a tie no longer picks pause/resume.
+            self.assertEqual(by_group["agents"][0].invocation_mode, InvocationMode.EPHEMERAL_PER_CALL)
             self.assertEqual(by_group["gpu"][0].provider_id, "modal")
             self.assertEqual(by_group["gpu"][0].assigned_gpu, "A100")
 

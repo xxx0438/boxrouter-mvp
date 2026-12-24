@@ -285,10 +285,25 @@ def test_pause_resume_execution_path_runs_on_memory_preserving_provider(tmp_path
             plan = router.plan_batch(BatchRequest(groups=[group]))
             res = router.execute_batch(BatchRequest(groups=[group]))
             assert res.succeeded_commands == 1
-            # With paused idle time priced as running, pause/resume ties ephemeral
-            # on cost, and the interactive profile lists pause/resume first, so the
-            # planner still picks it for E2B, whose adapter pause keeps memory.
-            assert plan.shards[0].invocation_mode == InvocationMode.PAUSE_RESUME_SESSION
+            # Updated 2026-12-24: with paused idle time priced as running, pause/resume
+            # ties ephemeral on cost, and a tie now picks ephemeral instead of
+            # pause/resume (which the interactive profile lists first).
+            assert plan.shards[0].invocation_mode == InvocationMode.EPHEMERAL_PER_CALL
+            assert spy.pause_calls == 0
+            # Pause/resume execution is still exercised when pausing is recorded to
+            # save money: give E2B a sourced paused rate of 0 for this test only.
+            spec = router.registry.get_spec("e2b")
+            billing = spec.execution_profile["billing"]
+            billing["paused_ram_gb_hour_usd"] = 0.0
+            billing["paused_billing_sources"] = ["test_sourced_paused_rate"]
+            try:
+                plan2 = router.plan_batch(BatchRequest(groups=[group]))
+                res2 = router.execute_batch(BatchRequest(groups=[group]))
+            finally:
+                billing.pop("paused_ram_gb_hour_usd", None)
+                billing.pop("paused_billing_sources", None)
+            assert plan2.shards[0].invocation_mode == InvocationMode.PAUSE_RESUME_SESSION
+            assert res2.succeeded_commands == 1
             assert spy.pause_calls == 1
             assert spy.resume_calls == 1
         finally:

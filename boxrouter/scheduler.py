@@ -558,15 +558,23 @@ class DurableScheduler:
             commands = [t.command for t in allowed_tasks]
             results = adapter.submit_batch(req, commands)
 
-            total_runtime_sec = max(0.01, sum(r.duration_ms for r in results) / 1000.0)
-            total_batch_cost = round(
-                spec.pricing.estimate_cost_usd(head.vcpu, head.ram_gb, total_runtime_sec, gpu=head.gpu)
-                * spec.pricing.batch_discount_multiplier,
-                6,
-            )
-            per_task_cost = round(total_batch_cost / max(1, len(allowed_tasks)), 6)
+            # Recorded cost uses the planner's sourced billing basis
+            # (provider_capabilities.yaml), per task, not the providers.yaml
+            # catalog rates, minimums, fees or batch discount.
+            per_task_costs = [
+                self._router.batch_optimizer.recorded_execution_cost_usd(
+                    spec,
+                    vcpu=t.vcpu,
+                    ram_gb=t.ram_gb,
+                    gpu=t.gpu,
+                    runtime_sec=max(0.001, res.duration_ms / 1000.0),
+                    mode=InvocationMode.BATCH_JOB,
+                    idle_sec=t.avg_idle_sec,
+                )
+                for t, res in zip(allowed_tasks, results)
+            ]
 
-            for t, res in zip(allowed_tasks, results):
+            for (t, res), per_task_cost in zip(zip(allowed_tasks, results), per_task_costs):
                 runtime_sec = max(0.001, res.duration_ms / 1000.0)
                 self._router.finops.record_execution_cost(
                     tenant_id=t.tenant_id,
@@ -684,8 +692,8 @@ class DurableScheduler:
                         self._router.warm_pool.release(box, healthy=healthy)
 
                     runtime_sec = max(0.001, res.duration_ms / 1000.0)
-                    measured = 0.0 if box.record.uses_free_tier else spec.pricing.estimate_cost_usd(
-                        task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu
+                    measured = 0.0 if box.record.uses_free_tier else self._recorded_cost(
+                        spec, task, runtime_sec, InvocationMode.WARM_POOL_REUSE
                     )
                     self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
                     return
@@ -742,8 +750,7 @@ class DurableScheduler:
                         results = adapter.submit_batch(req, [task.command])
                         res = results[0]
                         runtime_sec = max(0.001, res.duration_ms / 1000.0)
-                        raw_m = spec.pricing.estimate_cost_usd(task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu)
-                        measured = round(raw_m * spec.pricing.batch_discount_multiplier, 6)
+                        measured = self._recorded_cost(spec, task, runtime_sec, InvocationMode.BATCH_JOB)
                         # R-2: record FinOps cost (daily task count) and release the task's
                         # submit_job reservation, mirroring _execute_claimed_batch.
                         self._router.finops.record_execution_cost(
@@ -785,8 +792,8 @@ class DurableScheduler:
                         box.pause()
                         box.resume()
                         runtime_sec = max(0.001, res.duration_ms / 1000.0)
-                        measured = 0.0 if box.record.uses_free_tier else spec.pricing.estimate_cost_usd(
-                            task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu
+                        measured = 0.0 if box.record.uses_free_tier else self._recorded_cost(
+                            spec, task, runtime_sec, InvocationMode.PAUSE_RESUME_SESSION
                         )
                         self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
                     return
@@ -799,8 +806,8 @@ class DurableScheduler:
                     self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
                     res = box.exec(task.command)
                     runtime_sec = max(0.001, res.duration_ms / 1000.0)
-                    measured = 0.0 if box.record.uses_free_tier else spec.pricing.estimate_cost_usd(
-                        task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu
+                    measured = 0.0 if box.record.uses_free_tier else self._recorded_cost(
+                        spec, task, runtime_sec, task.invocation_mode
                     )
                     self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
 
@@ -881,6 +888,25 @@ class DurableScheduler:
                     # Leave it 'claimed'/'running'; lease expiry recovery re-queues it.
                     pass
                 raise
+
+    def _recorded_cost(self, spec: Any, task: TaskRecord, runtime_sec: float, mode: InvocationMode) -> float:
+        """Executed-task cost on the planner's sourced billing basis."""
+        if mode not in (
+            InvocationMode.EPHEMERAL_PER_CALL,
+            InvocationMode.WARM_POOL_REUSE,
+            InvocationMode.BATCH_JOB,
+            InvocationMode.PAUSE_RESUME_SESSION,
+        ):
+            mode = InvocationMode.EPHEMERAL_PER_CALL
+        return self._router.batch_optimizer.recorded_execution_cost_usd(
+            spec,
+            vcpu=task.vcpu,
+            ram_gb=task.ram_gb,
+            gpu=task.gpu,
+            runtime_sec=runtime_sec,
+            mode=mode,
+            idle_sec=task.avg_idle_sec,
+        )
 
     def _requeue_interrupted_task(self, task_id: str, exc: BaseException) -> None:
         """Return a task interrupted by a BaseException to a retryable state (T-2).

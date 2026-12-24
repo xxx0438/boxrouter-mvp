@@ -126,6 +126,24 @@ def paused_idle_pricing(spec: ProviderSpec) -> Tuple[str, Optional[float]]:
     return "running", None
 
 
+def batch_idle_exclusion_sourced(spec: ProviderSpec) -> bool:
+    """True only if provider_capabilities.yaml records, with sources, that batch
+    jobs are billed for active time only. Otherwise batch idle time is billed
+    like ephemeral idle time."""
+    billing = (spec.execution_profile or {}).get("billing", {}) or {}
+    return billing.get("batch_billed_active_only") is True and bool(billing.get("batch_billed_active_only_sources"))
+
+
+def _prefer_on_tie(candidate: InvocationMode, current: InvocationMode) -> bool:
+    """On equal cost, ephemeral wins over pause/resume session mode.
+
+    With unknown paused billing priced as running, pause/resume costs the same as
+    ephemeral; picking pause/resume only because the profile lists it first would
+    label a tie as if pausing saved money.
+    """
+    return candidate == InvocationMode.EPHEMERAL_PER_CALL and current == InvocationMode.PAUSE_RESUME_SESSION
+
+
 class BatchCostOptimizer:
     """
     Truthful Batch Planner & Cost Optimizer (v0.4).
@@ -176,6 +194,14 @@ class BatchCostOptimizer:
             rate, _src = WorkloadAwareRouter._gpu_hour_rate(spec, gpu)
             pricing.gpu_hour_usd = float(rate) if rate is not None else 0.0
         mode = kwargs.get("mode")
+        if mode == InvocationMode.BATCH_JOB and not batch_idle_exclusion_sourced(spec):
+            # No source says a batch job is billed only for active seconds, so its
+            # idle time is priced like an ephemeral sandbox (active + idle). A
+            # sourced batch discount, if recorded, still applies.
+            cost, boxes = pricing.estimate_mode_cost_usd(
+                **{**kwargs, "mode": InvocationMode.EPHEMERAL_PER_CALL}
+            )
+            return round(cost * pricing.batch_discount_multiplier, 6), boxes
         if mode == InvocationMode.PAUSE_RESUME_SESSION:
             paused = paused_idle_pricing(spec)
             if paused[0] == "rate":
@@ -563,8 +589,11 @@ class BatchCostOptimizer:
                 gpu=gpu,
                 calls_per_reused_sandbox=group.calls_per_reused_sandbox,
             )
-            if best is None or cost < best[1] or (cost == best[1] and boxes < best[2]):
+            if best is None or cost < best[1]:
                 best = (m, cost, boxes)
+            elif cost == best[1]:
+                if _prefer_on_tie(m, best[0]) or (not _prefer_on_tie(best[0], m) and boxes < best[2]):
+                    best = (m, cost, boxes)
         assert best is not None
         return best
 
@@ -603,12 +632,50 @@ class BatchCostOptimizer:
                 calls_per_reused_sandbox=group.calls_per_reused_sandbox,
             )
             unit = cost / sample_n
-            if unit < best_unit or (unit == best_unit and max_calls > best_max_calls):
+            if unit < best_unit:
                 best_unit = unit
+                best_mode = m
+                best_max_calls = max_calls
+            elif unit == best_unit and (
+                _prefer_on_tie(m, best_mode)
+                or (not _prefer_on_tie(best_mode, m) and max_calls > best_max_calls)
+            ):
                 best_mode = m
                 best_max_calls = max_calls
 
         return best_mode, best_max_calls
+
+    def recorded_execution_cost_usd(
+        self,
+        spec: ProviderSpec,
+        *,
+        vcpu: int,
+        ram_gb: float,
+        gpu: Optional[str],
+        runtime_sec: float,
+        mode: InvocationMode,
+        idle_sec: float = 0.0,
+        calls_per_reused_sandbox: int = 10,
+    ) -> float:
+        """Cost of one executed call on the same sourced billing basis as planning.
+
+        Uses the measured runtime as the active time and the task's planned idle
+        seconds, priced by the mode rules in _mode_cost (sourced rates, sourced
+        minimums and fees only, no catalog batch discount, paused idle as running
+        when paused billing is unknown, batch idle like ephemeral unless sourced).
+        """
+        cost, _ = self._mode_cost(
+            spec,
+            vcpu=vcpu,
+            ram_gb=ram_gb,
+            active_sec_per_call=max(0.0, float(runtime_sec)),
+            call_count=1,
+            mode=mode,
+            idle_sec_per_call=max(0.0, float(idle_sec or 0)),
+            gpu=gpu,
+            calls_per_reused_sandbox=calls_per_reused_sandbox,
+        )
+        return round(float(cost), 6)
 
     def _estimate_naive_baseline(
         self, group: BatchTaskGroup, eligible: List[ProviderSpec], gpu: Optional[str]

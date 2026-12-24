@@ -238,7 +238,9 @@ def create_app(
         finally:
             if resolved_mode == "all-in-one":
                 app.state.router.scheduler.stop_workers()
-                app.state.router.warm_pool.drain()
+                # Only pool entries this instance created or leased. warm_pool.drain()
+                # would terminate pool sandboxes of every other process sharing the database.
+                app.state.router._drain_owned_pool_entries()
             if owns_router:
                 app.state.router.close()
             if key_store is not None:

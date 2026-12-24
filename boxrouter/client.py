@@ -15,6 +15,7 @@ from boxrouter.adapters.local import LocalProcessAdapter
 from boxrouter.async_engine import AsyncConcurrencyEngine
 from boxrouter.batch_optimizer import BatchCostOptimizer
 from boxrouter.governance import GovernanceStore, TTLReaper
+from boxrouter.instance_liveness import InstanceRegistration
 from boxrouter.models import (
     AuditEvent,
     NoEligibleProviderError,
@@ -149,6 +150,12 @@ class BoxRouter:
                 self._adapters[spec.id] = create_adapter(spec, allow_simulated_cloud=allow_simulated_cloud)
 
             self.warm_pool = WarmSandboxPool(self, owner_id=self.owner_id)
+            # Register this instance so later processes can tell whether it is still alive.
+            self._instance_registration = InstanceRegistration(self.store, self.owner_id)
+            try:
+                self._instance_registration.register()
+            except Exception:
+                pass
             self.scheduler = DurableScheduler(self, num_workers=num_workers, worker_prefix=self.owner_id)
             self.sessions = SessionManager(self)
             # Clean spawn markers left by a process that died hard (os._exit / SIGKILL) during
@@ -169,6 +176,12 @@ class BoxRouter:
             )
             if enable_ttl_reaper:
                 self.reaper.start()
+            # Terminate sandboxes left running by an instance whose process has died
+            # (crash, SIGKILL). Sandboxes owned or leased by a live process are kept.
+            try:
+                self.cleanup_abandoned_sandboxes()
+            except Exception:
+                pass
             if start_background_workers:
                 self.scheduler.recover_on_startup()
                 self.scheduler.start_workers()
@@ -553,6 +566,10 @@ class BoxRouter:
                 self.store.save_sandbox(record)
                 with self._lock:
                     self._owned_sandbox_ids.add(sandbox_id)
+                try:
+                    self._instance_registration.record_sandbox_owner(sandbox_id)
+                except Exception:
+                    pass
                 if spawn_marker:
                     # The sandbox row now carries the provider id; the intent is no longer needed.
                     try:
@@ -1068,6 +1085,85 @@ class BoxRouter:
                 drained += 1
         return drained
 
+    def cleanup_abandoned_sandboxes(self) -> int:
+        """Terminate running sandboxes whose responsible instance is provably dead.
+
+        The responsible instance is the lease holder for a leased pool sandbox, and
+        the creating instance otherwise. Sandboxes with no recorded owner (created by
+        an older version), or whose owner cannot be proven dead, are left alone. Returns the number of sandboxes terminated.
+        """
+        reg = getattr(self, "_instance_registration", None)
+        if reg is None or not reg.registered:
+            return 0
+        with self.store._lock:
+            owners = {
+                r["sandbox_id"]: r["owner_id"]
+                for r in self.store._conn.execute("SELECT sandbox_id, owner_id FROM sandbox_owners").fetchall()
+            }
+        if not owners:
+            return 0
+        pool = {r["sandbox_id"]: r for r in self.store.pool_list()}
+        # Sandboxes of ACTIVE / RESUMING stateful sessions are durable session state that
+        # another process can keep using after the creating process is gone; leave them
+        # to the session lifecycle (pause / close / expiry).
+        session_bound: set = set()
+        try:
+            with self.store._lock:
+                if self.store._conn.table_exists("agent_sessions"):
+                    cols = self.store._conn.columns("agent_sessions")
+                    extra = ", resume_sandbox_id" if "resume_sandbox_id" in cols else ""
+                    for r in self.store._conn.execute(
+                        f"SELECT sandbox_id{extra} FROM agent_sessions WHERE state IN ('active', 'resuming')"
+                    ).fetchall():
+                        vals = (r["sandbox_id"], r["resume_sandbox_id"]) if extra else (r["sandbox_id"],)
+                        for v in vals:
+                            if v:
+                                session_bound.add(str(v))
+        except Exception:
+            session_bound = set()
+        cleaned = 0
+        dead_cache: Dict[str, bool] = {}
+
+        def dead(owner: Optional[str]) -> bool:
+            if not owner:
+                return False
+            if owner not in dead_cache:
+                dead_cache[owner] = reg.owner_is_dead(owner)
+            return dead_cache[owner]
+
+        for sid, creator in sorted(owners.items()):
+            try:
+                rec = self.store.get_sandbox(sid)
+                if rec is None or rec.state != SandboxState.RUNNING:
+                    continue
+                if sid in session_bound:
+                    continue
+                entry = pool.get(sid)
+                responsible = creator
+                leased = False
+                if entry is not None and entry["state"] == PoolState.LEASED.value:
+                    lease_owner = entry.get("lease_owner") or entry.get("owner_worker_id")
+                    if lease_owner:
+                        responsible = lease_owner
+                        leased = True
+                if leased:
+                    if not dead(responsible):
+                        continue
+                else:
+                    # Not leased: both the creator and, for pool entries, nothing else holds it.
+                    if not dead(creator):
+                        continue
+                self.terminate(sid, reason="abandoned_owner_process_dead")
+                if entry is not None and entry["state"] != PoolState.TERMINATED.value:
+                    try:
+                        self.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+                    except Exception:
+                        pass
+                cleaned += 1
+            except Exception:
+                continue
+        return cleaned
+
     def close(self) -> None:
         self.scheduler.stop_workers()
         self.reaper.stop()
@@ -1085,4 +1181,7 @@ class BoxRouter:
             except Exception:
                 pass
         self._sandbox_secrets.clear()
+        reg = getattr(self, "_instance_registration", None)
+        if reg is not None:
+            reg.unregister()
         self.store.close()

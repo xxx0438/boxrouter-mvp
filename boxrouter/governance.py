@@ -324,13 +324,37 @@ class GovernanceStore:
             cols = self._conn.columns(table)
             if col not in cols:
                 self._conn.add_column_if_missing(table, col, ddl)
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_pool_lookup "
-            "ON pool_entries(tenant_id, workspace_id, pool_key, state, expires_at)"
+        # Route these through executescript: on an initialized PostgreSQL schema it
+        # checks pg_indexes first and skips indexes that already exist, so a restart
+        # does not run CREATE INDEX IF NOT EXISTS (which takes a ShareLock on the table).
+        self._conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_pool_lookup
+            ON pool_entries(tenant_id, workspace_id, pool_key, state, expires_at);
+            CREATE INDEX IF NOT EXISTS idx_sandboxes_tenant ON sandboxes(tenant_id, state);
+            CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_events(tenant_id, timestamp DESC);
+            CREATE INDEX IF NOT EXISTS idx_tasks_job ON tasks(job_id, tenant_id, status);
+            """
         )
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_sandboxes_tenant ON sandboxes(tenant_id, state)")
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_events(tenant_id, timestamp DESC)")
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_job ON tasks(job_id, tenant_id, status)")
+        # Which instance created each sandbox, and which instances are registered.
+        # Used to clean up sandboxes left by a crashed process without touching
+        # sandboxes that another live process still owns.
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS runtime_instances (
+                owner_id TEXT PRIMARY KEY,
+                process_identity TEXT NOT NULL,
+                hostname TEXT NOT NULL,
+                pid_ns TEXT NOT NULL,
+                lock_held INTEGER NOT NULL DEFAULT 0,
+                registered_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sandbox_owners (
+                sandbox_id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL
+            );
+            """
+        )
 
     def _begin_immediate(self, lock_key: str = "boxrouter:governance") -> None:
         self._conn.begin_write(lock_key)

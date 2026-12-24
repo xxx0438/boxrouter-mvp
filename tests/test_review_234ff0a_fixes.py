@@ -60,8 +60,19 @@ def test_adapter_snapshot_table_matches_real_adapter_behaviour(router):
 
 
 # 2. legacy pause flags
+REAL_KEYS = {"E2B_API_KEY": "k1", "DAYTONA_API_KEY": "k2", "MODAL_TOKEN_ID": "k3"}
+
+
 @pytest.mark.parametrize("cap", ["pause_resume", "supports_pause_resume"])
 def test_legacy_pause_capability_rejects_daytona(router, cap):
+    # Updated 2026-12-24: with simulation on and no keys, cloud sandboxes are
+    # simulated and simulated pause does not keep memory, so this check of the
+    # real adapters runs with (fake) keys present and no provider is contacted.
+    with patch.dict(os.environ, REAL_KEYS):
+        _legacy_pause_real(router, cap)
+
+
+def _legacy_pause_real(router, cap):
     d = router.explain_route(SandboxRequest(required_capabilities=[cap], allow_providers=CLOUD))
     assert d.selected_provider == "e2b"
     assert "daytona" not in d.fallback_chain
@@ -70,6 +81,13 @@ def test_legacy_pause_capability_rejects_daytona(router, cap):
 
 
 def test_daytona_pause_flag_agrees_with_capability_file(router):
+    # Updated 2026-12-24: checked with keys present so the specs are the real
+    # adapters, not simulated cloud sandboxes.
+    with patch.dict(os.environ, REAL_KEYS):
+        _daytona_pause_flag_real(router)
+
+
+def _daytona_pause_flag_real(router):
     spec = router.registry.get_spec("daytona")
     assert spec.execution_profile["pause_resume"]["supported"] is False
     assert adapter_memory_pause(spec) == (False, "adapter_pause_is_stop_start(memory_cleared)")

@@ -69,8 +69,27 @@ def adapter_operations(spec: ProviderSpec) -> Dict[str, Optional[str]]:
     return ADAPTER_OPERATIONS.get(spec.adapter, {"pause": None, "snapshot": None})
 
 
+_CLOUD_ADAPTERS = ("e2b", "daytona", "modal")
+
+
+def simulated_cloud_runtime(spec: ProviderSpec) -> bool:
+    """True when this cloud provider would run as a local simulation.
+
+    The registry marks a cloud provider simulation=True when simulation is
+    enabled and its API key is missing, which is the same condition the cloud
+    adapter uses to delegate to the local process adapter.
+    """
+    return bool(spec.simulation) and spec.adapter in _CLOUD_ADAPTERS
+
+
 def adapter_memory_pause(spec: ProviderSpec) -> Tuple[bool, str]:
     """Pause/resume that keeps memory, as both the adapter and the capability file say."""
+    if simulated_cloud_runtime(spec):
+        # Simulated cloud sandboxes run on the local process delegate, and the
+        # simulated pause()/resume() return without freezing anything, so a
+        # background process keeps running while the sandbox is marked paused.
+        # Real E2B (key present, simulation off) is not affected.
+        return False, "simulated_cloud_pause_does_not_preserve_memory"
     op = adapter_operations(spec).get("pause")
     pr = (spec.execution_profile or {}).get("pause_resume", {}) or {}
     mem = _tri((pr.get("on_resume", {}) or {}).get("memory"))

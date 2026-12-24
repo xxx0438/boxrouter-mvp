@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -97,13 +98,43 @@ TASK_PROFILES: Dict[TaskType, TaskRightSizeProfile] = {
 }
 
 
+def sourced_batch_discount(spec: ProviderSpec) -> float:
+    """Batch-job discount, only if provider_capabilities.yaml records one with sources."""
+    billing = (spec.execution_profile or {}).get("billing", {}) or {}
+    value = billing.get("batch_discount_multiplier")
+    sources = billing.get("batch_discount_sources") or []
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0.0 < float(value) <= 1.0 and sources:
+        return float(value)
+    return 1.0
+
+
+def paused_idle_pricing(spec: ProviderSpec) -> Tuple[str, Optional[float]]:
+    """How to price idle time of a paused sandbox.
+
+    Returns ("rate", usd_per_gib_hour) when provider_capabilities.yaml records a
+    paused rate with sources, ("catalog", None) for self-hosted providers with no
+    usage charge, otherwise ("running", None): unknown paused billing is priced
+    as if the sandbox were still running.
+    """
+    billing = (spec.execution_profile or {}).get("billing", {}) or {}
+    if spec.tier == ProviderTier.SELF_HOSTED or billing.get("basis") == "none_self_hosted":
+        return "catalog", None
+    value = billing.get("paused_ram_gb_hour_usd")
+    sources = billing.get("paused_billing_sources") or []
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and float(value) >= 0.0 and sources:
+        return "rate", float(value)
+    return "running", None
+
+
 class BatchCostOptimizer:
     """
     Truthful Batch Planner & Cost Optimizer (v0.4).
 
     Gate C Parity Guarantees:
     - Never selects `BATCH_JOB` unless `spec.capabilities.supports_batch_jobs` is True.
-    - Never selects `PAUSE_RESUME_SESSION` unless `spec.capabilities.supports_pause_resume` is True.
+    - Never selects `PAUSE_RESUME_SESSION` unless pause keeps memory through the adapter
+      and in the capability file (`adapter_memory_pause`), and the sandbox is not a
+      simulated cloud sandbox.
     - Never selects `WARM_POOL_REUSE` unless `spec.capabilities.supports_warm_reuse` is True and reuse allowed.
     - Uses `spec.effective_isolation()` and enforces untrusted-code policy (blocks local_process/simulation).
     - Supports durable queued batches (e.g., 20,000 logical tasks) by planning bounded active
@@ -127,6 +158,9 @@ class BatchCostOptimizer:
             if billing.get(key) is not None:
                 setattr(pricing, key, type(getattr(pricing, key))(billing[key]))
         pricing.volume_tiers = []
+        # Catalog batch discounts have no recorded source; only a discount with
+        # recorded sources in provider_capabilities.yaml may lower batch-job cost.
+        pricing.batch_discount_multiplier = sourced_batch_discount(spec)
         vcpu = float(kwargs.get("vcpu", 1))
         ram = float(kwargs.get("ram_gb", 1.0))
         min_cores = billing.get("min_cpu_cores")
@@ -141,7 +175,33 @@ class BatchCostOptimizer:
         if gpu:
             rate, _src = WorkloadAwareRouter._gpu_hour_rate(spec, gpu)
             pricing.gpu_hour_usd = float(rate) if rate is not None else 0.0
+        mode = kwargs.get("mode")
+        if mode == InvocationMode.PAUSE_RESUME_SESSION:
+            paused = paused_idle_pricing(spec)
+            if paused[0] == "rate":
+                pricing.pause_ram_gb_hour_usd = float(paused[1])
+            elif paused[0] != "catalog":
+                # Unknown paused billing: price idle time as if the sandbox kept
+                # running (CPU + RAM + GPU at the sourced running rates).
+                return self._pause_cost_idle_as_running(pricing, **kwargs)
         return pricing.estimate_mode_cost_usd(**kwargs)
+
+    @staticmethod
+    def _pause_cost_idle_as_running(pricing: Any, **kwargs: Any) -> Tuple[float, int]:
+        call_count = int(kwargs.get("call_count", 0))
+        if call_count <= 0:
+            return 0.0, 0
+        hourly = float(kwargs.get("vcpu", 1)) * pricing.vcpu_hour_usd + float(kwargs.get("ram_gb", 1.0)) * pricing.ram_gb_hour_usd
+        if kwargs.get("gpu"):
+            hourly += pricing.gpu_hour_usd
+        unit = max(1, int(pricing.billing_unit_sec or 1))
+        active = float(kwargs.get("active_sec_per_call", 0))
+        active_billable = max(active, float(pricing.min_billable_sec), float(unit))
+        active_billable = math.ceil(active_billable / unit) * unit
+        idle = max(0.0, float(kwargs.get("idle_sec_per_call", 0)))
+        idle_billable = math.ceil(idle / unit) * unit
+        per_box = pricing.per_invocation_usd + hourly * ((active_billable + idle_billable) / 3600.0)
+        return round(call_count * per_box, 6), call_count
 
     def plan_batch(self, request: BatchRequest, allow_queued_overflow: bool = True) -> BatchPlan:
         rem_slots: Dict[str, int] = {}

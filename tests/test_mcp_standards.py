@@ -89,6 +89,64 @@ def _egress_microvm_spec(supports_egress: bool = True) -> ProviderSpec:
     )
 
 
+def _json_type_matches(value, type_name: str) -> bool:
+    if type_name == "object":
+        return isinstance(value, dict)
+    if type_name == "array":
+        return isinstance(value, list)
+    if type_name == "string":
+        return isinstance(value, str)
+    if type_name == "boolean":
+        return isinstance(value, bool)
+    if type_name == "null":
+        return value is None
+    if type_name == "integer":
+        if isinstance(value, bool):
+            return False
+        return isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+    if type_name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    raise AssertionError(f"unsupported JSON Schema type in test validator: {type_name}")
+
+
+def _schema_errors(instance, schema, path: str = "$") -> list:
+    """Validate instance against the JSON Schema keywords used by BoxRouter outputSchema.
+
+    Covers type, enum, required, properties, items and additionalProperties.
+    Returns a list of human-readable errors (empty when the instance conforms).
+    """
+    errors: list = []
+    declared = schema.get("type")
+    if declared is not None:
+        types = declared if isinstance(declared, list) else [declared]
+        if not any(_json_type_matches(instance, t) for t in types):
+            errors.append(f"{path}: {instance!r} is not of type {types}")
+            return errors
+    if "enum" in schema and instance not in schema["enum"]:
+        errors.append(f"{path}: {instance!r} is not one of {schema['enum']}")
+    if isinstance(instance, dict):
+        for key in schema.get("required", []):
+            if key not in instance:
+                errors.append(f"{path}: {key!r} is a required property")
+        props = schema.get("properties", {})
+        for key, sub in props.items():
+            if key in instance:
+                errors.extend(_schema_errors(instance[key], sub, f"{path}.{key}"))
+        extra = schema.get("additionalProperties")
+        if isinstance(extra, dict):
+            for key, val in instance.items():
+                if key not in props:
+                    errors.extend(_schema_errors(val, extra, f"{path}.{key}"))
+        elif extra is False:
+            for key in instance:
+                if key not in props:
+                    errors.append(f"{path}: additional property {key!r} is not allowed")
+    if isinstance(instance, list) and isinstance(schema.get("items"), dict):
+        for idx, item in enumerate(instance):
+            errors.extend(_schema_errors(item, schema["items"], f"{path}[{idx}]"))
+    return errors
+
+
 class TestMcpStandards(unittest.TestCase):
     def setUp(self) -> None:
         self.router = BoxRouter(allow_simulated_cloud=True, enable_ttl_reaper=False)
@@ -364,6 +422,78 @@ class TestMcpStandards(unittest.TestCase):
         })
         self.assertFalse(er["result"]["isError"])
         self.assertEqual(er["result"]["structuredContent"]["selected_provider"], "local_process")
+
+    def _advertised_output_schemas(self) -> dict:
+        resp = self.mcp.handle_request({"jsonrpc": "2.0", "id": 70, "method": "tools/list"})
+        return {t["name"]: t["outputSchema"] for t in resp["result"]["tools"]}
+
+    def _successful_structured_content(self, req_id: int, name: str, arguments: dict) -> dict:
+        resp = self.mcp.handle_request({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        })
+        self.assertIn("result", resp, resp)
+        self.assertFalse(resp["result"]["isError"], resp)
+        self.assertIn("structuredContent", resp["result"], resp)
+        return resp["result"]["structuredContent"]
+
+    def test_successful_structured_content_conforms_to_advertised_output_schema(self) -> None:
+        schemas = self._advertised_output_schemas()
+        self.assertEqual(
+            set(schemas),
+            {"explain_route", "plan_batch_optimization", "list_providers", "run_in_sandbox"},
+        )
+        cases = [
+            ("explain_route", {"workload": "interactive_agent", "routing_strategy": "local_first"}),
+            ("explain_route", {"workload": "heavy_compute", "gpu": "H100", "routing_strategy": "cost_first"}),
+            ("explain_route", {"task_type": "untrusted_code_eval"}),
+            ("explain_route", {"min_isolation": "microvm", "privacy_zone": "private_vpc"}),
+            # Single-group shorthand (top-level count) and multi-group batches share one output shape.
+            ("plan_batch_optimization", {"count": 50}),
+            ("plan_batch_optimization", {"count": 10, "task_type": "ci_build_test", "avg_active_sec": 30}),
+            ("plan_batch_optimization", {
+                "groups": [
+                    {"group_id": "scripts", "task_type": "lightweight_script", "count": 20, "avg_active_sec": 3},
+                    {"group_id": "ci", "task_type": "ci_build_test", "count": 5, "avg_active_sec": 30},
+                    {"group_id": "gpu", "task_type": "heavy_gpu_inference", "count": 4, "gpu": "H100"},
+                ],
+            }),
+            ("plan_batch_optimization", {"count": 50000, "max_total_cost_usd": 0}),
+            ("list_providers", {}),
+            ("run_in_sandbox", {"command": "echo schema-check", "untrusted_code": False}),
+            ("run_in_sandbox", {
+                "command": "python3 -c 'print(1)'",
+                "untrusted_code": False,
+                "task_type": "lightweight_script",
+                "return_files": ["/tmp/pey47-missing-output.txt"],
+            }),
+        ]
+        covered = set()
+        with patch.dict(os.environ, {"E2B_API_KEY": "live_test_key"}):
+            for idx, (name, arguments) in enumerate(cases):
+                with self.subTest(tool=name, arguments=arguments):
+                    structured = self._successful_structured_content(100 + idx, name, arguments)
+                    errors = _schema_errors(structured, schemas[name])
+                    self.assertEqual(errors, [], f"{name} structuredContent violates outputSchema: {errors}")
+                    covered.add(name)
+        self.assertEqual(covered, set(schemas))
+
+    def test_output_schema_validator_detects_previous_mismatch(self) -> None:
+        # Guard: the validator must reject the pre-fix schemas' required fields
+        # that explain_route / plan_batch_optimization never returned.
+        explain = self._successful_structured_content(200, "explain_route", {})
+        old_explain_required = {"required": ["selected_provider", "fallback_chain", "workload", "reason", "candidates"]}
+        self.assertTrue(_schema_errors(explain, old_explain_required))
+        plan = self._successful_structured_content(201, "plan_batch_optimization", {"count": 5})
+        old_plan_required = {"required": ["plan_id", "total_calls", "total_sandboxes", "shards", "optimized_cost_usd"]}
+        self.assertTrue(_schema_errors(plan, old_plan_required))
+        schemas = self._advertised_output_schemas()
+        for stale in ("workload", "reason", "estimated_cost_usd"):
+            self.assertNotIn(stale, schemas["explain_route"]["properties"])
+        for stale in ("plan_id", "total_sandboxes", "optimized_cost_usd", "baseline_naive_cost_usd", "savings_pct"):
+            self.assertNotIn(stale, schemas["plan_batch_optimization"]["properties"])
 
     def test_env_var_default_api_key_auth_and_explicit_override_precedence(self) -> None:
         keys = {"env-secret-key": "tenant_env:tenant"}

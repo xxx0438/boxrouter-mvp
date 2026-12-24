@@ -348,13 +348,34 @@ def create_app(
         cleaned.metadata = {k: v for k, v in req.metadata.items() if not str(k).startswith("_")}
         return cleaned
 
+    def _caller_sandbox_request(req: Optional[SandboxRequest], tenant_id: str) -> Optional[SandboxRequest]:
+        """Fail-closed trust for REST callers.
+
+        A REST caller supplies untrusted_code itself, so false or omitted is not
+        evidence that the workload is trusted. Under restricted tenant egress
+        (deny_all / allowlist) the request is treated as untrusted whatever the
+        caller sent, so it only runs where the provider enforces egress. The
+        caller's value is kept only when the operator configured unrestricted egress.
+        """
+        if req is None:
+            req = SandboxRequest()
+        if not req.untrusted_code and app.state.router.caller_egress_restricted(tenant_id):
+            req = req.model_copy(deep=True)
+            req.untrusted_code = True
+        return req
+
+    def _caller_batch_untrusted(tenant_id: str) -> bool:
+        return app.state.router.caller_egress_restricted(tenant_id)
+
     @app.post("/v1/pool/prewarm")
     def pool_prewarm(
         payload: PrewarmPayload, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
         try:
             ids = app.state.router.warm_pool.prewarm(
-                _sanitize_request_metadata(payload.request), count=payload.count, tenant_id=principal.tenant_id
+                _caller_sandbox_request(_sanitize_request_metadata(payload.request), principal.tenant_id),
+                count=payload.count,
+                tenant_id=principal.tenant_id,
             )
             return {
                 "tenant_id": principal.tenant_id,
@@ -373,6 +394,7 @@ def create_app(
         req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
         # Same tenant security policy as spawn (egress hard reject for untrusted).
+        req = _caller_sandbox_request(req, principal.tenant_id)
         return app.state.router.explain_route(req, tenant_id=principal.tenant_id).model_dump(mode="json")
 
     @app.post("/v1/batch/plan")
@@ -383,7 +405,16 @@ def create_app(
         if total > app.state.max_tasks_per_job:
             raise HTTPException(status_code=413, detail=f"Batch size {total} exceeds max limit {app.state.max_tasks_per_job}")
         try:
-            return app.state.router.plan_batch(req, tenant_id=principal.tenant_id).model_dump(mode="json")
+            if _caller_batch_untrusted(principal.tenant_id):
+                enforced = app.state.router.apply_tenant_policy_to_batch(
+                    req, tenant_id=principal.tenant_id, force_untrusted=True
+                )
+                plan = app.state.router.plan_batch(
+                    enforced, tenant_id=principal.tenant_id, apply_tenant_policy=False
+                )
+            else:
+                plan = app.state.router.plan_batch(req, tenant_id=principal.tenant_id)
+            return plan.model_dump(mode="json")
         except PolicyViolationError as exc:
             raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
 
@@ -395,7 +426,7 @@ def create_app(
         if total > app.state.max_tasks_per_job:
             raise HTTPException(status_code=413, detail=f"Job size {total} exceeds max limit {app.state.max_tasks_per_job}")
         try:
-            job = app.state.router.submit_job(req, tenant_id=principal.tenant_id)
+            job = app.state.router.submit_job(req, tenant_id=principal.tenant_id, caller_controlled=True)
             return job.model_dump(mode="json")
         except PolicyViolationError as exc:
             raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
@@ -458,7 +489,9 @@ def create_app(
         if total > app.state.max_tasks_per_job:
             raise HTTPException(status_code=413, detail=f"Batch size {total} exceeds max limit {app.state.max_tasks_per_job}")
         try:
-            result = await app.state.router.execute_batch_async(req, tenant_id=principal.tenant_id)
+            result = await app.state.router.execute_batch_async(
+                req, tenant_id=principal.tenant_id, caller_controlled=True
+            )
             return result.model_dump(mode="json")
         except PolicyViolationError as exc:
             raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
@@ -472,7 +505,10 @@ def create_app(
         req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
         try:
-            session = app.state.router.spawn(_sanitize_request_metadata(req), tenant_id=principal.tenant_id)
+            session = app.state.router.spawn(
+                _caller_sandbox_request(_sanitize_request_metadata(req), principal.tenant_id),
+                tenant_id=principal.tenant_id,
+            )
             return session.record.model_dump(mode="json")
         except PolicyViolationError as exc:
             raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
@@ -617,7 +653,7 @@ def create_app(
             sess = app.state.router.sessions.create_session(
                 tenant_id=principal.tenant_id,
                 workspace_id=payload.workspace_id,
-                request=_sanitize_request_metadata(payload.request),
+                request=_caller_sandbox_request(_sanitize_request_metadata(payload.request), principal.tenant_id),
                 max_idle_sec=payload.max_idle_sec,
                 max_duration_sec=payload.max_duration_sec,
             )
@@ -774,8 +810,10 @@ def create_app(
 
     @app.put("/v1/policy/tenant")
     def set_tenant_policy(
-        rule: TenantPolicyRule, principal: AuthPrincipal = Depends(require_principal)
+        rule: TenantPolicyRule, principal: AuthPrincipal = Depends(require_admin)
     ) -> Dict[str, Any]:
+        # Operator-only: a tenant key must not relax its own egress policy
+        # (e.g. deny_all -> unrestricted) to escape restricted-egress enforcement.
         saved = app.state.router.policy.set_tenant_policy(principal.tenant_id, rule)
         return saved.model_dump(mode="json")
 
@@ -789,7 +827,8 @@ def create_app(
         from boxrouter.batch_optimizer import apply_untrusted_task_type_security
 
         dec = app.state.router.policy.evaluate(
-            tenant_id=principal.tenant_id, request=apply_untrusted_task_type_security(req)
+            tenant_id=principal.tenant_id,
+            request=apply_untrusted_task_type_security(_caller_sandbox_request(req, principal.tenant_id)),
         )
         return dec.model_dump(mode="json")
 

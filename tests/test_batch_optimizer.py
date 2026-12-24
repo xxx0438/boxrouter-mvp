@@ -123,6 +123,12 @@ class TestBatchCostOptimizer(unittest.TestCase):
         self.assertEqual(len(sandbox_ids), 1)
 
     def test_rest_and_mcp_batch_endpoints(self) -> None:
+        # Operator-configured unrestricted egress so trusted REST batch calls run.
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        self.router.policy.set_tenant_policy(
+            "tenant_b", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
         client = TestClient(create_app(router=self.router, api_keys={"k_batch": "tenant_b"}))
         headers = {"X-API-Key": "k_batch"}
         payload = {

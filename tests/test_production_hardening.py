@@ -96,6 +96,11 @@ class TestServerLifecycleAndErrors(unittest.TestCase):
 
     def test_invalid_base64_upload_returns_400(self) -> None:
         app = create_app(db_path=":memory:", api_keys={"k1": "t1"}, allow_simulated_cloud=True)
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        app.state.router.policy.set_tenant_policy(
+            "t1", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
         client = TestClient(app, raise_server_exceptions=False)
         headers = {"X-API-Key": "k1"}
         spawned = client.post("/v1/sandboxes", json={"allow_providers": ["local_process"]}, headers=headers)

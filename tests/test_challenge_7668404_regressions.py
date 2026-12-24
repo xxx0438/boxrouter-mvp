@@ -25,6 +25,7 @@ from boxrouter import (
 )
 from boxrouter.diagnostics import run_doctor
 from boxrouter.models import IsolationLevel, PrivacyZone
+from boxrouter.policy import EgressMode, EgressPolicy
 from boxrouter.server import create_app
 
 
@@ -431,7 +432,10 @@ class TestChallenge7668404Regressions(unittest.TestCase):
                 app.state.router.registry._specs["docker_local"].enabled = False
                 headers = {"X-API-Key": "k_t1"}
                 app.state.router.policy.set_tenant_policy(
-                    "t1", TenantPolicyRule(max_timeout_sec=10)
+                    "t1",
+                    TenantPolicyRule(
+                        max_timeout_sec=10, default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED)
+                    ),
                 )
                 r_spawn = client.post(
                     "/v1/sandboxes",
@@ -493,6 +497,9 @@ class TestChallenge7668404Regressions(unittest.TestCase):
             with TestClient(app) as client:
                 app.state.router.registry._specs["docker_local"].enabled = False
                 headers = {"X-API-Key": "k_sess"}
+                app.state.router.policy.set_tenant_policy(
+                    "t_sess", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+                )
                 r_ws = client.post("/v1/workspaces", json={"name": "ws_resume"}, headers=headers)
                 self.assertIn(r_ws.status_code, (200, 201), r_ws.text)
                 ws_id = r_ws.json()["workspace_id"]
@@ -509,14 +516,21 @@ class TestChallenge7668404Regressions(unittest.TestCase):
 
                 # Policy violation on resume -> 403
                 app.state.router.policy.set_tenant_policy(
-                    "t_sess", TenantPolicyRule(denied_providers=["local_process"])
+                    "t_sess",
+                    TenantPolicyRule(
+                        denied_providers=["local_process"],
+                        default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED),
+                    ),
                 )
                 r_res_pol = client.post(f"/v1/sessions/{sess_id}/resume", headers=headers)
                 self.assertEqual(r_res_pol.status_code, 403, r_res_pol.text)
 
                 # Budget violation on resume -> 402
                 app.state.router.policy.set_tenant_policy(
-                    "t_sess", TenantPolicyRule(denied_providers=[])
+                    "t_sess",
+                    TenantPolicyRule(
+                        denied_providers=[], default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED)
+                    ),
                 )
                 app.state.router.finops.set_budget(
                     tenant_id="t_sess",
@@ -534,6 +548,10 @@ class TestChallenge7668404Regressions(unittest.TestCase):
             with TestClient(app) as client:
                 app.state.router.registry._specs["docker_local"].enabled = False
                 headers = {"X-API-Key": "k_pol"}
+                # Trusted evaluation is only honored when the operator configured unrestricted egress.
+                app.state.router.policy.set_tenant_policy(
+                    "t_pol", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+                )
                 resp = client.post(
                     "/v1/policy/evaluate",
                     json={"allow_providers": ["local_process"], "untrusted_code": False},

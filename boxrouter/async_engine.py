@@ -27,9 +27,10 @@ class AsyncConcurrencyEngine:
         request: BatchRequest,
         use_warm_pool: bool = True,
         tenant_id: str = "default",
+        caller_controlled: bool = False,
     ) -> BatchExecutionResult:
         def _run() -> BatchExecutionResult:
-            job = self._router.submit_job(request, tenant_id=tenant_id)
+            job = self._router.submit_job(request, tenant_id=tenant_id, caller_controlled=caller_controlled)
             return self._router.scheduler.run_job_to_completion(job.job_id, use_warm_pool=use_warm_pool)
 
         return await asyncio.to_thread(_run)

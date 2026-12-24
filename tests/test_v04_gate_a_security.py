@@ -33,6 +33,12 @@ class TestV04GateASecurity(unittest.TestCase):
             self.assertEqual(client.post("/v1/sandboxes", json={}).status_code, 401)
 
             # Valid tenant_1 creates a job; tenant_2 gets 403 Forbidden
+            # (operator-configured unrestricted egress so the trusted job is accepted)
+            from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+            app.state.router.policy.set_tenant_policy(
+                "tenant_1", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+            )
             r = client.post(
                 "/v1/jobs",
                 headers={"Authorization": "Bearer key_t1"},

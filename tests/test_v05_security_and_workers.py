@@ -101,6 +101,11 @@ class TestV05SecurityAndWorkers(unittest.TestCase):
         # 2. All-in-one mode -> lifespan starts workers -> /ready is 200 and /v1/jobs auto-completes!
         router_aio = BoxRouter(allow_simulated_cloud=False, enable_ttl_reaper=False, num_workers=2)
         router_aio.registry.apply_overrides({"docker_local": {"enabled": False}})
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        router_aio.policy.set_tenant_policy(
+            "tenant_1", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
         app_aio = create_app(router=router_aio, api_keys={"k_t1": "tenant_1"}, run_mode="all-in-one")
         with TestClient(app_aio) as client:
             r_ready = client.get("/ready")

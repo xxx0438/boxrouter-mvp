@@ -14,6 +14,13 @@ class TestApiAndMcp(unittest.TestCase):
     def setUp(self) -> None:
         self.router = BoxRouter(allow_simulated_cloud=True, enable_ttl_reaper=False)
         self.router.registry.apply_overrides({"docker_local": {"enabled": False}})
+        # Operator-configured unrestricted egress: REST callers are otherwise
+        # treated as untrusted under the default deny_all policy.
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        self.router.policy.set_tenant_policy(
+            "tenant_a", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
         self.app = create_app(router=self.router, api_keys={"test_key_a": "tenant_a"})
         self.client = TestClient(self.app)
         self.headers = {"Authorization": "Bearer test_key_a"}

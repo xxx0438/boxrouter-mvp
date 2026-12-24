@@ -22,6 +22,7 @@ from boxrouter.models import (
     TaskStatus,
     TaskType,
 )
+from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
 from boxrouter.server import create_app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -126,6 +127,14 @@ def test_s1_http_sandboxes_and_sessions_cannot_hijack_reservation_and_strip_unde
     with TestClient(app) as client:
         router: BoxRouter = app.state.router
         headers = {"Authorization": "Bearer k_s1"}
+        # Operator-configured unrestricted egress: this test covers budget
+        # reservation hijacking, not egress enforcement.
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        for _t in ("t_s1", "t_s2"):
+            router.policy.set_tenant_policy(
+                _t, TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+            )
         router.finops.set_budget(
             tenant_id="t_s1", max_daily_tasks=2, over_budget_action=OverBudgetAction.REJECT
         )

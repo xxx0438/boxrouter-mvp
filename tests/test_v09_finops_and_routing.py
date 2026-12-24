@@ -292,6 +292,12 @@ class TestV09FinOpsAndRouting(unittest.TestCase):
             self.assertEqual(r.json()["action"], "downgrade")
 
             # Spawn a sandbox as tenant_alpha -> populates cost record & telemetry
+            # (operator-configured unrestricted egress so the trusted spawn runs)
+            from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+            app.state.router.policy.set_tenant_policy(
+                "tenant_alpha", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+            )
             r = client.post(
                 "/v1/sandboxes",
                 headers=h_alpha,

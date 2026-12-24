@@ -97,6 +97,7 @@ class DurableScheduler:
         request: BatchRequest,
         tenant_id: str = "default",
         trace_id: Optional[str] = None,
+        caller_controlled: bool = False,
     ) -> JobRecord:
         if request.idempotency_key:
             existing = self._router.store.find_job_by_idempotency(tenant_id, request.idempotency_key)
@@ -114,7 +115,12 @@ class DurableScheduler:
         from boxrouter.models import ISOLATION_RANK
 
         # Tenant policy (including egress hard reject for untrusted) before planning.
-        enforced_request = self._router.apply_tenant_policy_to_batch(request, tenant_id=tenant_id)
+        # REST callers choose task_type themselves, so under restricted egress a
+        # caller-controlled submission is planned and persisted as untrusted code.
+        force_untrusted = bool(caller_controlled) and self._router.caller_egress_restricted(tenant_id)
+        enforced_request = self._router.apply_tenant_policy_to_batch(
+            request, tenant_id=tenant_id, force_untrusted=force_untrusted
+        )
         plan = self._router.plan_batch(
             enforced_request, allow_queued_overflow=True, apply_tenant_policy=False
         )
@@ -191,7 +197,7 @@ class DurableScheduler:
                         now_iso,
                         now_iso,
                         grp.task_type.value,
-                        1 if prof.untrusted_code else 0,
+                        1 if (prof.untrusted_code or force_untrusted) else 0,
                     ))
                     task_reservations.append({
                         "reservation_id": f"bres_tsk_{task_id}",
@@ -279,7 +285,7 @@ class DurableScheduler:
                         workspace_id=grp.workspace_id,
                         allow_providers=grp.allow_providers,
                         deny_providers=list(grp.deny_providers),
-                        untrusted_code=prof.untrusted_code,
+                        untrusted_code=prof.untrusted_code or force_untrusted,
                     )
                     try:
                         dg_pol = self._router.policy.enforce(tenant_id=tenant_id, request=dg_group_req)

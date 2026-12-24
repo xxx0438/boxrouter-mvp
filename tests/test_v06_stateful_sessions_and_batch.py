@@ -61,6 +61,12 @@ class TestV06StatefulSessionsAndBatch(unittest.TestCase):
         client = TestClient(app)
         h_a = {"Authorization": "Bearer k_t1"}
         h_b = {"Authorization": "Bearer k_t2"}
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        for _t in ("tenant_a", "tenant_b"):
+            router.policy.set_tenant_policy(
+                _t, TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+            )
 
         try:
             # 1. Tenant A creates Workspace + Persistent Session

@@ -239,6 +239,12 @@ class TestGovernanceEnforcementAndHonesty(unittest.TestCase):
             self.assertEqual(router.store.count_active_leases("local_process"), 0)
 
             # HTTP POST /v1/sandboxes returns 402 and creates zero sandboxes
+            # Operator-configured unrestricted egress so the HTTP check reaches the budget check.
+            from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+            router.policy.set_tenant_policy(
+                "tenant_budget", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+            )
             app = create_app(router=router, api_keys={"kb": "tenant_budget:tenant"}, run_mode="api")
             with TestClient(app) as client:
                 r = client.post(

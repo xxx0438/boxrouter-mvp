@@ -216,8 +216,19 @@ class BoxRouter:
             effective.min_isolation = pol.enforced_min_isolation
         return self.router.route(effective)
 
+    def caller_egress_restricted(self, tenant_id: str) -> bool:
+        """True when the tenant's egress policy is restricted (deny_all / allowlist).
+
+        Caller-facing entry points (REST, MCP) cannot prove that a request is
+        trusted, so under restricted egress they treat it as untrusted code.
+        """
+        from boxrouter.policy import EgressMode
+
+        mode = self.policy.get_tenant_policy(tenant_id).default_egress.mode
+        return mode in (EgressMode.DENY_ALL, EgressMode.ALLOWLIST)
+
     def apply_tenant_policy_to_batch(
-        self, request: BatchRequest, tenant_id: str = "default"
+        self, request: BatchRequest, tenant_id: str = "default", force_untrusted: bool = False
     ) -> BatchRequest:
         """Apply tenant policy (including egress hard reject) to each batch group.
 
@@ -246,7 +257,7 @@ class BoxRouter:
                 workspace_id=group.workspace_id,
                 allow_providers=group.allow_providers,
                 deny_providers=list(group.deny_providers),
-                untrusted_code=prof.untrusted_code,
+                untrusted_code=prof.untrusted_code or force_untrusted,
             )
             try:
                 pol_dec = self.policy.enforce(tenant_id=tenant_id, request=group_req)
@@ -294,8 +305,11 @@ class BoxRouter:
         request: BatchRequest,
         tenant_id: str = "default",
         trace_id: Optional[str] = None,
+        caller_controlled: bool = False,
     ) -> JobRecord:
-        return self.scheduler.submit_job(request, tenant_id=tenant_id, trace_id=trace_id)
+        return self.scheduler.submit_job(
+            request, tenant_id=tenant_id, trace_id=trace_id, caller_controlled=caller_controlled
+        )
 
     def get_job(self, job_id: str, tenant_id: Optional[str] = None) -> Optional[JobRecord]:
         return self.store.get_job(job_id, tenant_id=tenant_id)
@@ -320,10 +334,14 @@ class BoxRouter:
         return rec
 
     async def execute_batch_async(
-        self, request: BatchRequest, use_warm_pool: bool = True, tenant_id: str = "default"
+        self,
+        request: BatchRequest,
+        use_warm_pool: bool = True,
+        tenant_id: str = "default",
+        caller_controlled: bool = False,
     ) -> BatchExecutionResult:
         return await self.concurrency_engine.execute_batch_async(
-            request, use_warm_pool=use_warm_pool, tenant_id=tenant_id
+            request, use_warm_pool=use_warm_pool, tenant_id=tenant_id, caller_controlled=caller_controlled
         )
 
     def execute_batch(

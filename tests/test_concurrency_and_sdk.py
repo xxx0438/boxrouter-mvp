@@ -126,6 +126,12 @@ class TestHighConcurrencyAndRealSDK(unittest.TestCase):
         self.assertIn(("kill", "e2b_live_123"), calls)
 
     def test_pool_rest_endpoints(self) -> None:
+        # Operator-configured unrestricted egress so trusted pool prewarm runs.
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        self.router.policy.set_tenant_policy(
+            "tenant_p", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
         client = TestClient(create_app(router=self.router, api_keys={"k_pool": "tenant_p"}))
         headers = {"Authorization": "Bearer k_pool"}
         r = client.post(

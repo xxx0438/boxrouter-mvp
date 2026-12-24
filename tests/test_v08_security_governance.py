@@ -141,7 +141,32 @@ class TestV08SecurityGovernance(unittest.TestCase):
                     r_no_egress.json()["rejected_providers"]["e2b"],
                 )
 
-                # Trusted request with pinned digest and microvm isolation still allows E2B
+                # Under DENY_ALL a REST caller cannot claim to be trusted (untrusted_code
+                # omitted), so the pinned microvm request is refused as untrusted code.
+                r_ok = client.post(
+                    "/v1/policy/evaluate",
+                    headers=headers,
+                    json={
+                        "image": "python:3.12-slim@sha256:abcdef1234567890",
+                        "vcpu": 2,
+                        "min_isolation": "microvm",
+                    },
+                )
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertFalse(r_ok.json()["allowed"])
+                self.assertNotIn("local_process", r_ok.json()["allowed_providers"])
+
+                # Once the operator configures unrestricted egress, the same trusted
+                # request with pinned digest and microvm isolation still allows E2B.
+                router.policy.set_tenant_policy(
+                    "tenant_strict",
+                    TenantPolicyRule(
+                        version="sec-2026.1",
+                        max_vcpu=4,
+                        require_pinned_image_digest=True,
+                        default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED),
+                    ),
+                )
                 r_ok = client.post(
                     "/v1/policy/evaluate",
                     headers=headers,

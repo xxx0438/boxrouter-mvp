@@ -51,7 +51,10 @@ class TestRouterAndRegistry(unittest.TestCase):
         s3 = self.router.spawn(SandboxRequest(workload=WorkloadProfile.INTERACTIVE_AGENT))
         self.assertIn(s3.provider_id, ("e2b", "daytona", "modal"))
         self.assertTrue(s3.record.route_decision.burst_triggered)
-        self.assertTrue(s3.record.uses_free_tier)
+        # Updated 2026-12-24: the catalog cloud credits were never checked against
+        # an account, so they are not applied and the burst sandbox is not free.
+        self.assertFalse(s3.record.uses_free_tier)
+        self.assertIn("catalog_credit_not_applied", s3.record.route_decision.explanation)
         self.assertIn("self_hosted_capacity_saturated", s3.record.route_decision.burst_reason or "")
 
         s1.terminate()

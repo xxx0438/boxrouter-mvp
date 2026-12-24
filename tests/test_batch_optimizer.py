@@ -70,8 +70,10 @@ class TestBatchCostOptimizer(unittest.TestCase):
             self.assertIn("e2b", providers_used)
             self.assertNotIn("daytona", providers_used)
             self.assertNotIn("local_process", providers_used)
-            # Savings vs the baseline drop because Daytona no longer takes part (was > 50%).
-            self.assertGreaterEqual(plan.estimated_savings_pct, 0.0)
+            # Savings vs the naive baseline: 50.0% once batch planning prices on the
+            # scheduler's billing basis (was 42.97% with catalog prices).
+            self.assertGreater(plan.estimated_savings_pct, 40.0)
+            self.assertAlmostEqual(plan.estimated_savings_pct, 50.0, delta=0.1)
 
     def test_mixed_task_types_right_size_and_choose_optimal_modes(self) -> None:
         with patch.dict(os.environ, {"E2B_API_KEY": "k1", "DAYTONA_API_KEY": "k2", "MODAL_TOKEN_ID": "k3"}):

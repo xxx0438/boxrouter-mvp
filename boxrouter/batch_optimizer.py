@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from boxrouter.models import (
     ISOLATION_RANK,
@@ -16,6 +16,7 @@ from boxrouter.models import (
     TaskType,
 )
 from boxrouter.registry import ProviderRegistry
+from boxrouter.router import WorkloadAwareRouter, adapter_memory_pause, profile_resource_limits
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,36 @@ class BatchCostOptimizer:
     def __init__(self, registry: ProviderRegistry) -> None:
         self.registry = registry
 
+    def _mode_cost(self, spec: ProviderSpec, **kwargs: Any) -> Tuple[float, int]:
+        """Mode cost on the scheduler's billing basis (provider_capabilities.yaml rates).
+
+        Uses the same sourced CPU/RAM/GPU rates, billing unit, minimum billable
+        duration, per-invocation fee and Modal minimums as
+        WorkloadAwareRouter.compute_total_cost. Catalog volume tiers are not
+        applied, because the scheduler does not apply them either.
+        """
+        billing = (spec.execution_profile or {}).get("billing", {}) or {}
+        pricing = spec.pricing.model_copy(deep=True)
+        for key in ("vcpu_hour_usd", "ram_gb_hour_usd", "per_invocation_usd", "min_billable_sec", "billing_unit_sec"):
+            if billing.get(key) is not None:
+                setattr(pricing, key, type(getattr(pricing, key))(billing[key]))
+        pricing.volume_tiers = []
+        vcpu = float(kwargs.get("vcpu", 1))
+        ram = float(kwargs.get("ram_gb", 1.0))
+        min_cores = billing.get("min_cpu_cores")
+        if min_cores:
+            vcpu = max(vcpu, float(min_cores) * 2.0)
+        min_mem = billing.get("min_memory_mib")
+        if min_mem:
+            ram = max(ram, float(min_mem) / 1024.0)
+        kwargs["vcpu"] = vcpu
+        kwargs["ram_gb"] = ram
+        gpu = kwargs.get("gpu")
+        if gpu:
+            rate, _src = WorkloadAwareRouter._gpu_hour_rate(spec, gpu)
+            pricing.gpu_hour_usd = float(rate) if rate is not None else 0.0
+        return pricing.estimate_mode_cost_usd(**kwargs)
+
     def plan_batch(self, request: BatchRequest, allow_queued_overflow: bool = True) -> BatchPlan:
         rem_slots: Dict[str, int] = {}
         rem_free_slots: Dict[str, int] = {}
@@ -167,7 +198,8 @@ class BatchCostOptimizer:
                     take = min(remaining_calls, max_calls_in_slots)
                     if take <= 0:
                         continue
-                    raw_cost, boxes_used = spec.pricing.estimate_mode_cost_usd(
+                    raw_cost, boxes_used = self._mode_cost(
+                        spec,
                         vcpu=vcpu,
                         ram_gb=ram_gb,
                         active_sec_per_call=group.avg_active_sec,
@@ -201,11 +233,14 @@ class BatchCostOptimizer:
 
             # --- LANE 2: Multi-provider cloud free tiers / promotional credits ---
             if request.use_free_tier_first and remaining_calls > 0:
+                # Unverified catalog credits do not make a provider free, as in the scheduler.
                 cloud_free = [
                     s for s in eligible
                     if s.tier != ProviderTier.SELF_HOSTED
                     and rem_free_slots.get(s.id, 0) > 0
                     and rem_free_credit.get(s.id, 0.0) > 0.0
+                    and str(((s.execution_profile or {}).get("billing", {}) or {}).get("free_credit_evidence", "unknown")).lower()
+                    in ("measured", "verified", "account_balance")
                 ]
 
                 def _free_tier_rank(s: ProviderSpec) -> float:
@@ -226,7 +261,8 @@ class BatchCostOptimizer:
                     )
                     take = min(remaining_calls, max_calls_in_slots)
                     while take > 0:
-                        raw_cost, boxes_used = spec.pricing.estimate_mode_cost_usd(
+                        raw_cost, boxes_used = self._mode_cost(
+                        spec,
                             vcpu=vcpu,
                             ram_gb=ram_gb,
                             active_sec_per_call=group.avg_active_sec,
@@ -279,7 +315,8 @@ class BatchCostOptimizer:
                     eval_n = remaining_calls if allow_queued_overflow else min(remaining_calls, max_calls)
                     if eval_n <= 0:
                         continue
-                    cost, _ = spec.pricing.estimate_mode_cost_usd(
+                    cost, _ = self._mode_cost(
+                        spec,
                         vcpu=vcpu,
                         ram_gb=ram_gb,
                         active_sec_per_call=group.avg_active_sec,
@@ -300,7 +337,8 @@ class BatchCostOptimizer:
                     take = remaining_calls if (allow_queued_overflow and idx == 0) else min(remaining_calls, max_calls)
                     if take <= 0:
                         continue
-                    raw_cost, boxes_used = spec.pricing.estimate_mode_cost_usd(
+                    raw_cost, boxes_used = self._mode_cost(
+                        spec,
                         vcpu=vcpu,
                         ram_gb=ram_gb,
                         active_sec_per_call=group.avg_active_sec,
@@ -398,6 +436,13 @@ class BatchCostOptimizer:
                 continue
             if vcpu > spec.hardware.max_vcpu or ram_gb > spec.hardware.max_ram_gb:
                 continue
+            rec = profile_resource_limits(spec)
+            if vcpu > rec.get("max_vcpu", float("inf")) or ram_gb > rec.get("max_ram_gb", float("inf")):
+                continue
+            if gpu and spec.tier != ProviderTier.SELF_HOSTED:
+                rate, _src = WorkloadAwareRouter._gpu_hour_rate(spec, gpu)
+                if rate is None:
+                    continue
             if gpu:
                 supported = [g.upper() for g in spec.hardware.gpu_types]
                 if not spec.capabilities.supports_gpu or (gpu.upper() not in supported and gpu.upper() != "ANY"):
@@ -421,7 +466,9 @@ class BatchCostOptimizer:
                 if not allow_reuse or not spec.capabilities.supports_warm_reuse:
                     continue
             elif m == InvocationMode.PAUSE_RESUME_SESSION:
-                if not spec.capabilities.supports_pause_resume or avg_idle_sec <= 0:
+                # Same rule as the scheduler: pause must keep memory, both in the
+                # adapter and in the capability file.
+                if not adapter_memory_pause(spec)[0] or avg_idle_sec <= 0:
                     continue
             elif m == InvocationMode.BATCH_JOB:
                 if not spec.capabilities.supports_batch_jobs:
@@ -445,7 +492,8 @@ class BatchCostOptimizer:
         modes = self._valid_modes(spec, candidate_modes, allow_reuse, group.avg_idle_sec)
         best: Optional[Tuple[InvocationMode, float, int]] = None
         for m in modes:
-            cost, boxes = spec.pricing.estimate_mode_cost_usd(
+            cost, boxes = self._mode_cost(
+                        spec,
                 vcpu=vcpu,
                 ram_gb=ram_gb,
                 active_sec_per_call=group.avg_active_sec,
@@ -483,7 +531,8 @@ class BatchCostOptimizer:
                 else avail_boxes
             )
             sample_n = max(1, min(group.count, max_calls))
-            cost, _ = spec.pricing.estimate_mode_cost_usd(
+            cost, _ = self._mode_cost(
+                        spec,
                 vcpu=vcpu,
                 ram_gb=ram_gb,
                 active_sec_per_call=group.avg_active_sec,
@@ -510,7 +559,8 @@ class BatchCostOptimizer:
         ref = sorted(cloud_specs, key=lambda s: s.priority, reverse=True)[0]
         naive_vcpu = max(2, group.vcpu or (4 if gpu else 2))
         naive_ram = max(4.0, group.ram_gb or (16.0 if gpu else 4.0))
-        cost, _ = ref.pricing.estimate_mode_cost_usd(
+        cost, _ = self._mode_cost(
+            ref,
             vcpu=naive_vcpu,
             ram_gb=naive_ram,
             active_sec_per_call=group.avg_active_sec,

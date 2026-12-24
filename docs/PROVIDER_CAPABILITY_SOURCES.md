@@ -47,3 +47,45 @@ openbot-hub/openbot (PolyForm Noncommercial) was not used.
 variable name and, only if the credential exists, makes one read-only list call
 (E2B `GET /sandboxes`, Daytona `GET /sandbox`, Modal client hello). It never
 creates sandboxes and never simulates.
+
+## Scheduling rules after the 234ff0a review fixes (2026-12-24)
+
+- **Adapter capability.** A task that needs a snapshot or pause/resume is only
+  placed where BoxRouter's own adapter can do it. Cloud adapters raise
+  NotImplementedError for snapshots, so no cloud provider satisfies
+  `require_snapshot_memory` or `required_capabilities` of `snapshot_support`,
+  `supports_snapshot` or `snapshot`. Legacy `pause_resume` /
+  `supports_pause_resume` require a pause that keeps memory in both the adapter
+  and the capability file; the Daytona adapter's pause calls stop, so Daytona
+  is rejected. The table is `ADAPTER_OPERATIONS` in `boxrouter/router.py`.
+- **Latency and reliability** are hard filters only when the task sets
+  `max_startup_latency_ms` or `min_reliability`. Without those limits they do
+  not exclude a provider. When total costs are equal, the tie-break uses
+  observed startup latency (cold start plus queue wait), so telemetry can change
+  the winner between equal-cost providers.
+- **Free credit.** Catalog cloud credits (E2B $100, Daytona $200, Modal $30)
+  were never checked against an account (`billing.free_credit_evidence:
+  unknown`), so they are not applied. Cost is the provider billing-basis list
+  price. The decision explanation names the cost basis, and each candidate's
+  breakdown keeps `list_cost_usd`, `credited_cost_usd` and `credit_note`.
+  Credit is applied only if its evidence is measured, verified or
+  account_balance. Self-hosted providers have no usage charge.
+- **GPU.** Modal GPU cost uses the published modal.com/pricing GPU rates
+  (T4 $0.000150/s = $0.54/h, L4 $0.7416/h, A10 $0.99/h, A100 40 GB $2.1888/h,
+  H100 SXM5 $4.2912/h). A100 is priced at the 40 GB rate and A10G at the A10
+  rate. `gpu="ANY"` is priced at the most expensive supported type. A cloud GPU
+  with no known rate is rejected (`gpu_rate_unknown`).
+- **Recorded limits.** Daytona organization maximum 4 vCPU and 8 GiB is enforced
+  in single-task routing and batch planning.
+- **Daytona variants** (Linux VM with memory pause, GPU class) are recorded but
+  not selectable: the Daytona adapter creates the default class only, KVM
+  sandboxes must be enabled per organization, and no GPU-class rate is recorded.
+- **Expected duration.** `expected_duration_sec` above `timeout_sec` is
+  rejected (not capped) for every provider; a provider whose duration limit is
+  below the expected duration is excluded.
+- **Failure recovery** stays unknown for every provider. A task that sets
+  `required_failure_recovery` is rejected everywhere while the behaviour is
+  unknown (fail closed).
+- **Batch planning** prices modes with the scheduler's billing basis (published
+  CPU/RAM/GPU rates, billing unit, minimums, Modal minimums) and does not apply
+  catalog volume tiers or unverified credits.

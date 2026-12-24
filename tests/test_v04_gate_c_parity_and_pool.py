@@ -195,8 +195,11 @@ class TestV04GateCParityAndPool(unittest.TestCase):
                     )
                 )
                 self.assertEqual(res_pause.succeeded_commands, 1)
-                self.assertEqual(spy.pause_calls, 1)
-                self.assertEqual(spy.resume_calls, 1)
+                # Updated 2026-12-24: the Daytona adapter's pause calls stop, which
+                # clears memory and processes, so pause/resume session mode is not
+                # planned for Daytona and the adapter pause is not invoked.
+                self.assertEqual(spy.pause_calls, 0)
+                self.assertEqual(spy.resume_calls, 0)
             finally:
                 router.close()
 

@@ -217,6 +217,7 @@ providers:
       sources: []
     billing:
       basis: per_second_running
+      free_credit_evidence: unknown  # catalog credit (providers.yaml free_tier.remaining_usd) was never checked against an account; not applied to cost
       billing_unit_sec: 1
       min_billable_sec: 1
       min_billable_stated: false
@@ -252,6 +253,7 @@ providers:
         linux_vm: {level: microvm, pause_resume: true, memory_across_stop: false}
         windows: {level: microvm, os: windows}
         gpu: {level: container, filesystem_on_stop: ephemeral}
+      variants_selectable: false
       sources: [daytona_docs_sandboxes, daytona_docs_isolation, boxyard]
     filesystem:
       persistence: persistent_by_default
@@ -278,6 +280,7 @@ providers:
       sources: [daytona_docs_sandboxes]
     billing:
       basis: per_second
+      free_credit_evidence: unknown  # catalog credit (providers.yaml free_tier.remaining_usd) was never checked against an account; not applied to cost
       billing_unit_sec: 1
       min_billable_sec: 1
       min_billable_stated: false
@@ -292,7 +295,13 @@ providers:
     limits:
       default_size: "1 vCPU, 1 GiB RAM, 3 GiB disk"
       org_max: "4 vCPU, 8 GiB RAM, 10 GiB disk"
+      # Numeric form of org_max, enforced by the scheduler (the catalog allows 8 vCPU / 16 GiB).
+      max_vcpu: 4
+      max_ram_gb: 8
+      max_disk_gb: 10
       os: [linux, windows]
+      variants_selectable: false
+      variants_note: "Linux VM (memory pause) and GPU classes are recorded but cannot be selected: the Daytona adapter creates the default class only (no class parameter), KVM sandboxes must be enabled per organization, and no GPU-class rate is recorded."
       sources: [daytona_docs_sandboxes, boxyard]
     corrections_vs_previous_catalog:
       - "isolation microvm -> container (default class per Daytona docs and Boxyard)."
@@ -338,6 +347,7 @@ providers:
       sources: [sandbox_sdk_capabilities]
     billing:
       basis: per_second_active_cpu_memory
+      free_credit_evidence: unknown  # catalog credit (providers.yaml free_tier.remaining_usd) was never checked against an account; not applied to cost
       billing_unit_sec: 1
       min_billable_sec: 1
       min_billable_stated: false
@@ -347,6 +357,16 @@ providers:
       min_cpu_cores: 0.125
       min_memory_mib: 128
       per_invocation_usd: 0.0
+      # GPU rates published on modal.com/pricing (GPU table, per second x 3600).
+      gpu_hour_usd_by_type:
+        T4: 0.54
+        L4: 0.7416
+        A10: 0.99
+        A10G: 0.99
+        A100: 2.1888
+        H100: 4.2912
+      gpu_rate_sources: [modal_pricing]
+      gpu_rate_note: "T4 $0.000150/s, L4 $0.000206/s, A10 $0.000275/s, A100 40 GB $0.000608/s, H100 SXM5 $0.001192/s. A100 is priced at the 40 GB rate; A10G is priced at the A10 rate. The catalog gpu_hour_usd 1.10 is not used."
       detail: "Sandbox CPU $0.00003942 per physical core-second (a core is 2 vCPU equivalent, so $0.070956 per vCPU-hour) and memory $0.00000667 per GiB-second. Charged on the higher of request and usage. Minimum 0.125 cores and 128 MiB per sandbox."
       sources: [modal_pricing, sandbox_sdk_capabilities]
     limits:

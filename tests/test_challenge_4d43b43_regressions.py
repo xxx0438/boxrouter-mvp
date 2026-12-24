@@ -467,6 +467,16 @@ def test_u3_warm_pool_base_exception_does_not_return_dirty_sandbox_as_idle(tmp_p
             tenant_id=tenant,
         )
         task = router.store.list_tasks(job.job_id)[0]
+        # Updated 2026-12-24: batch planning now prices on the published billing
+        # basis (E2B per second, no per-invocation fee, no 30 s minimum), so a
+        # single 2 s call is planned as ephemeral. This test is about the warm
+        # pool execution path, so the claimed task is put in warm-pool mode.
+        with router.store._lock:
+            router.store._conn.execute(
+                "UPDATE tasks SET invocation_mode = ? WHERE task_id = ?",
+                (InvocationMode.WARM_POOL_REUSE.value, task.task_id),
+            )
+        task = router.store.list_tasks(job.job_id)[0]
         assert task.invocation_mode == InvocationMode.WARM_POOL_REUSE
 
         adapter = router._adapters["e2b"]

@@ -162,7 +162,10 @@ def test_filesystem_persistence_requirement(router):
 def test_snapshot_memory_requirement(router):
     req = SandboxRequest(require_snapshot_memory=True, allow_providers=CLOUD, use_free_tier_first=False)
     d = router.explain_route(req)
-    assert d.selected_provider == "e2b"
+    # Updated 2026-12-24: E2B offers memory snapshots, but the BoxRouter E2B
+    # adapter cannot take snapshots, so no cloud provider can satisfy this.
+    assert d.selected_provider is None
+    assert any(r.startswith("snapshot_not_available_through_boxrouter") for r in d.excluded["e2b"])
     assert any(r.startswith("snapshot_does_not_capture_memory") for r in d.excluded["daytona"])
     assert any(r.startswith("snapshot_does_not_capture_memory") for r in d.excluded["modal"])
 

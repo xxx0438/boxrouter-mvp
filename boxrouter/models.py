@@ -368,6 +368,9 @@ class SandboxRequest(CompatBaseModel):
     # When True, providers whose deciding facts are only declared (not measured)
     # are rejected.
     require_measured_capabilities: bool = False
+    # Required provider-side failure recovery behaviour (e.g. "restart").
+    # Providers whose recovery behaviour is unknown are rejected (fail closed).
+    required_failure_recovery: Optional[str] = None
 
 
 class BatchTaskGroup(CompatBaseModel):

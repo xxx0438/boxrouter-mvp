@@ -34,6 +34,83 @@ def _survives(value: Any) -> bool:
     return _tri(value) in ("yes", "frozen")
 
 
+# What the BoxRouter adapter can actually do through BoxRouter's own API, as
+# opposed to what the provider offers natively (provider_capabilities.yaml).
+# Derived from the adapter implementations in boxrouter/adapters/:
+#   pause "memory"  - pause/resume keeps memory and processes (E2B pause; docker pause freezes)
+#   pause "stop"    - the adapter's pause calls stop/start, which clears memory and processes (Daytona)
+#   pause None      - the adapter does not implement pause
+#   snapshot        - "filesystem" when snapshot() creates a real snapshot through BoxRouter
+# Simulated cloud sandboxes are delegated to the local process adapter, whose
+# snapshots hold files only, so simulation never adds memory snapshots.
+ADAPTER_OPERATIONS: Dict[str, Dict[str, Optional[str]]] = {
+    "local": {"pause": None, "snapshot": "filesystem"},
+    "docker": {"pause": "memory", "snapshot": "filesystem"},
+    "edge_daemon": {"pause": None, "snapshot": None},
+    "e2b": {"pause": "memory", "snapshot": None},
+    "daytona": {"pause": "stop", "snapshot": None},
+    "modal": {"pause": None, "snapshot": None},
+}
+
+_CAP_ALIASES = {
+    "pause_resume": "pause_resume",
+    "supports_pause_resume": "pause_resume",
+    "snapshot": "snapshot",
+    "supports_snapshot": "snapshot",
+    "snapshot_support": "snapshot",
+    "gpu": "supports_gpu",
+    "supports_gpu": "supports_gpu",
+    "batch_jobs": "supports_batch_jobs",
+    "supports_batch_jobs": "supports_batch_jobs",
+}
+
+
+def adapter_operations(spec: ProviderSpec) -> Dict[str, Optional[str]]:
+    return ADAPTER_OPERATIONS.get(spec.adapter, {"pause": None, "snapshot": None})
+
+
+def adapter_memory_pause(spec: ProviderSpec) -> Tuple[bool, str]:
+    """Pause/resume that keeps memory, as both the adapter and the capability file say."""
+    op = adapter_operations(spec).get("pause")
+    pr = (spec.execution_profile or {}).get("pause_resume", {}) or {}
+    mem = _tri((pr.get("on_resume", {}) or {}).get("memory"))
+    if op is None:
+        return False, "adapter_pause_not_implemented"
+    if op != "memory":
+        return False, "adapter_pause_is_stop_start(memory_cleared)"
+    if not pr:
+        return False, "pause_semantics_unknown"
+    if pr.get("supported") is not True or not _survives(mem):
+        return False, "resume_does_not_preserve_memory(memory=%s)" % mem
+    return True, "ok"
+
+
+def adapter_snapshot(spec: ProviderSpec) -> Tuple[bool, str]:
+    op = adapter_operations(spec).get("snapshot")
+    declared = str(spec.capabilities.snapshot_support or "none").strip().lower()
+    if op is None or declared in ("", "none"):
+        return False, "adapter_snapshot_not_implemented(snapshot_support=%s)" % declared
+    return True, "ok"
+
+
+def adapter_memory_snapshot(spec: ProviderSpec) -> Tuple[bool, str]:
+    ok, why = adapter_snapshot(spec)
+    if not ok:
+        return False, why
+    if adapter_operations(spec).get("snapshot") != "memory":
+        return False, "adapter_snapshot_is_filesystem_only"
+    return True, "ok"
+
+
+def profile_resource_limits(spec: ProviderSpec) -> Dict[str, float]:
+    limits = (spec.execution_profile or {}).get("limits", {}) or {}
+    out: Dict[str, float] = {}
+    for key in ("max_vcpu", "max_ram_gb"):
+        if limits.get(key) is not None:
+            out[key] = float(limits[key])
+    return out
+
+
 class WorkloadAwareRouter:
     """
     Capability-aware scheduler: hard filters, then lowest total cost.
@@ -46,9 +123,13 @@ class WorkloadAwareRouter:
        - security: privacy zone, untrusted-code policy, isolation floor, OS,
          GPU and resource limits, duration limit, required capabilities,
          filesystem persistence, memory-preserving resume, memory snapshots
-       - latency: max_startup_latency_ms against cold start + observed queue wait
+       - latency: max_startup_latency_ms against cold start + observed queue wait.
+         Latency is a hard filter ONLY when the task sets max_startup_latency_ms.
        - reliability: min_reliability against observed success rate (telemetry)
-         or the declared SLA when nothing was observed
+         or the declared SLA when nothing was observed. Reliability is a hard
+         filter ONLY when the task sets min_reliability. Without these limits a
+         slower or less reliable provider can still win on cost; observed
+         startup latency is also used as a tie-break when total costs are equal.
        - budget: max_cost_usd
     2. Among providers that pass every hard filter, compute the total cost of
        the task under each provider's own billing basis (minimum billable
@@ -195,7 +276,12 @@ class WorkloadAwareRouter:
                 winner.reliability_source,
             )
         )
-        if winner.uses_free_tier:
+        bd = winner.cost_breakdown or {}
+        base += "; cost basis: %s (list $%.6f" % (bd.get("cost_basis", "unknown"), float(bd.get("list_cost_usd", winner.estimated_cost_usd) or 0.0))
+        if bd.get("credit_note"):
+            base += ", %s" % bd["credit_note"]
+        base += ")"
+        if winner.uses_free_tier and bd.get("cost_basis") != "self_hosted_no_usage_charge":
             base += ", free tier/credit applied"
         evidence = winner.capability_evidence
         if evidence:
@@ -211,6 +297,12 @@ class WorkloadAwareRouter:
     @staticmethod
     def _cost_duration(request: SandboxRequest) -> Tuple[float, str]:
         if request.expected_duration_sec is not None:
+            if float(request.expected_duration_sec) > float(request.timeout_sec):
+                # The task cannot run longer than its timeout: reject, do not cap.
+                return float(request.timeout_sec), (
+                    "rejected(expected_duration_sec=%gs>timeout_sec=%gs)"
+                    % (float(request.expected_duration_sec), float(request.timeout_sec))
+                )
             return float(request.expected_duration_sec), "expected_duration_sec"
         return float(request.timeout_sec), "timeout_sec_upper_bound(expected_duration_sec not given)"
 
@@ -254,7 +346,12 @@ class WorkloadAwareRouter:
         hours = billed / 3600.0
         cpu_cost = vcpu_billed * vcpu_rate * hours
         ram_cost = ram * ram_rate * hours
-        gpu_cost = float(pricing.gpu_hour_usd) * hours if request.gpu else 0.0
+        gpu_cost = 0.0
+        gpu_rate: Optional[float] = None
+        gpu_rate_source = None
+        if request.gpu:
+            gpu_rate, gpu_rate_source = WorkloadAwareRouter._gpu_hour_rate(spec, request.gpu)
+            gpu_cost = float(gpu_rate or 0.0) * hours
         invocation = invocation_rate
         total = invocation + cpu_cost + ram_cost + gpu_cost
         if profile_billing.get("storage_gb_hour_usd"):
@@ -274,10 +371,46 @@ class WorkloadAwareRouter:
             "cpu_cost_usd": round(cpu_cost, 8),
             "memory_cost_usd": round(ram_cost, 8),
             "gpu_cost_usd": round(gpu_cost, 8),
+            "gpu_hour_usd": gpu_rate,
+            "gpu_rate_source": gpu_rate_source,
             "per_invocation_usd": invocation,
             "notes": notes,
         }
         return round(total, 8), breakdown
+
+    @staticmethod
+    def _gpu_hour_rate(spec: ProviderSpec, gpu: str) -> Tuple[Optional[float], str]:
+        """GPU hourly rate from the sourced billing rates; catalog price only as a fallback."""
+        billing = (spec.execution_profile or {}).get("billing", {}) or {}
+        rates = billing.get("gpu_hour_usd_by_type") or {}
+        upper = {str(k).upper(): float(v) for k, v in rates.items()}
+        g = gpu.upper()
+        if g in upper:
+            return upper[g], "provider_capabilities.yaml"
+        if g == "ANY" and upper:
+            supported = [x.upper() for x in spec.hardware.gpu_types if x.upper() in upper]
+            if supported:
+                # The GPU type is not chosen yet: price the most expensive eligible type.
+                return max(upper[x] for x in supported), "provider_capabilities.yaml(max_over_supported_types)"
+        if spec.tier == ProviderTier.SELF_HOSTED:
+            return float(spec.pricing.gpu_hour_usd), "providers.yaml(self_hosted)"
+        if float(spec.pricing.gpu_hour_usd) > 0:
+            return float(spec.pricing.gpu_hour_usd), "providers.yaml(catalog_fallback_no_sourced_rate)"
+        return None, "unknown"
+
+    @staticmethod
+    def _required_capability(spec: ProviderSpec, cap: str) -> Tuple[bool, str]:
+        """Old capability names resolved against the capability file and the adapter."""
+        name = _CAP_ALIASES.get(str(cap).strip().lower(), str(cap).strip())
+        if name == "pause_resume":
+            return adapter_memory_pause(spec)
+        if name == "snapshot":
+            return adapter_snapshot(spec)
+        value = getattr(spec.capabilities, name, False)
+        if isinstance(value, str):
+            # e.g. snapshot_support "none" is a string and must not count as True
+            return (value.strip().lower() not in ("", "none", "false", "no", "unknown")), "declared=%s" % value
+        return bool(value), ""
 
     # -------------------------------------------------------------- candidate
     def _evaluate_candidate(
@@ -308,6 +441,13 @@ class WorkloadAwareRouter:
         if ISOLATION_RANK[eff_iso] < ISOLATION_RANK[request.min_isolation]:
             reasons.append(f"isolation_below_min({eff_iso.value}<{request.min_isolation.value})")
 
+        # expected duration must be consistent with the timeout (rejected, not capped)
+        if request.expected_duration_sec is not None and float(request.expected_duration_sec) > float(request.timeout_sec):
+            reasons.append(
+                "expected_duration_exceeds_timeout(%gs>%gs,rejected)"
+                % (float(request.expected_duration_sec), float(request.timeout_sec))
+            )
+
         # OS / resources
         if spec.os.lower() != request.os.lower():
             reasons.append(f"os_mismatch({spec.os}!={request.os})")
@@ -315,6 +455,16 @@ class WorkloadAwareRouter:
             reasons.append(f"vcpu_exceeds_max({request.vcpu}>{spec.hardware.max_vcpu})")
         if request.ram_gb > spec.hardware.max_ram_gb:
             reasons.append(f"ram_exceeds_max({request.ram_gb}>{spec.hardware.max_ram_gb})")
+        # limits recorded in provider_capabilities.yaml are enforced too
+        rec_limits = profile_resource_limits(spec)
+        if "max_vcpu" in rec_limits and request.vcpu > rec_limits["max_vcpu"] and not (
+            request.vcpu > spec.hardware.max_vcpu
+        ):
+            reasons.append(f"vcpu_exceeds_recorded_limit({request.vcpu}>{rec_limits['max_vcpu']:g})")
+        if "max_ram_gb" in rec_limits and request.ram_gb > rec_limits["max_ram_gb"] and not (
+            request.ram_gb > spec.hardware.max_ram_gb
+        ):
+            reasons.append(f"ram_exceeds_recorded_limit({request.ram_gb:g}>{rec_limits['max_ram_gb']:g})")
         if request.gpu:
             gpu_upper = request.gpu.upper()
             supported = [g.upper() for g in spec.hardware.gpu_types]
@@ -324,9 +474,19 @@ class WorkloadAwareRouter:
                 reasons.append("no_gpu_available")
         if request.timeout_sec > spec.limits.max_duration_sec:
             reasons.append(f"timeout_exceeds_limit({request.timeout_sec}>{spec.limits.max_duration_sec})")
+        if (
+            request.expected_duration_sec is not None
+            and float(request.expected_duration_sec) > float(spec.limits.max_duration_sec)
+            and not request.timeout_sec > spec.limits.max_duration_sec
+        ):
+            reasons.append(
+                "expected_duration_exceeds_provider_limit(%gs>%gs)"
+                % (float(request.expected_duration_sec), float(spec.limits.max_duration_sec))
+            )
         for cap in request.required_capabilities:
-            if not getattr(spec.capabilities, cap, False):
-                reasons.append(f"missing_capability({cap})")
+            ok, why = self._required_capability(spec, cap)
+            if not ok:
+                reasons.append(f"missing_capability({cap}:{why})" if why else f"missing_capability({cap})")
 
         # capability semantics (differences kept visible, unknown fails closed)
         evidence: Dict[str, str] = {}
@@ -340,14 +500,34 @@ class WorkloadAwareRouter:
             pr = profile.get("pause_resume", {}) or {}
             mem = _tri((pr.get("on_resume", {}) or {}).get("memory"))
             evidence["pause_resume"] = default_evidence if pr else "unknown"
+            ok, why = adapter_memory_pause(spec)
             if not pr.get("supported") or not _survives(mem):
                 reasons.append(f"resume_does_not_preserve_memory(memory={mem})")
+            elif not ok:
+                reasons.append(f"adapter_cannot_pause_with_memory({why})")
         if request.require_snapshot_memory:
             sn = profile.get("snapshot", {}) or {}
             mem = _tri((sn.get("captures", {}) or {}).get("memory"))
             evidence["snapshot"] = default_evidence if sn else "unknown"
+            ok, why = adapter_memory_snapshot(spec)
             if not sn.get("supported") or mem != "yes":
                 reasons.append(f"snapshot_does_not_capture_memory(memory={mem})")
+            elif not ok:
+                # The provider offers memory snapshots, but BoxRouter cannot take one.
+                reasons.append(f"snapshot_not_available_through_boxrouter({why})")
+        if request.required_failure_recovery is not None:
+            fr = profile.get("failure_recovery", {}) or {}
+            behavior = fr.get("provider_behavior", "unknown")
+            behavior = "unknown" if behavior is None else str(behavior).strip().lower()
+            evidence["failure_recovery"] = str(fr.get("evidence", default_evidence)) if behavior != "unknown" else "unknown"
+            if behavior == "unknown":
+                reasons.append(
+                    f"failure_recovery_unknown(required={request.required_failure_recovery})"
+                )
+            elif behavior != str(request.required_failure_recovery).strip().lower():
+                reasons.append(
+                    f"failure_recovery_mismatch({behavior}!={request.required_failure_recovery})"
+                )
         if not evidence:
             evidence["capabilities"] = default_evidence
         if request.require_measured_capabilities and any(v != "measured" for v in evidence.values()):
@@ -393,22 +573,62 @@ class WorkloadAwareRouter:
                 "reliability_below_min(%.4f<%.4f,%s)" % (reliability, request.min_reliability, reliability_source)
             )
 
+        # GPU with no known rate cannot be costed: fail closed
+        if request.gpu:
+            gpu_rate, _src = self._gpu_hour_rate(spec, request.gpu)
+            if gpu_rate is None and not any(r.startswith("gpu_unsupported") for r in reasons):
+                reasons.append(f"gpu_rate_unknown({request.gpu})")
+
         # cost under provider billing basis
         total_cost, breakdown = self.compute_total_cost(spec, request, duration_sec)
         breakdown["duration_basis"] = duration_basis
         avail_free = self.registry.available_free_credit_usd(spec.id)
+        billing = profile.get("billing", {}) or {}
+        credit_evidence = str(billing.get("free_credit_evidence", "unknown")).lower()
+        credit_known = credit_evidence in ("measured", "verified", "account_balance")
         can_use_free_tier = False
+        credit_note = "no_free_credit"
         if spec.free_tier.kind == "unlimited_local":
             can_use_free_tier = True
-        elif (
-            request.use_free_tier_first
-            and spec.free_tier.kind in ("monthly_credit", "one_time_credit")
-            and state.active_sandboxes < spec.free_tier.max_free_concurrent
-            and avail_free >= total_cost
-        ):
-            can_use_free_tier = True
+            credit_note = "self_hosted_no_usage_charge"
+        elif spec.free_tier.kind in ("monthly_credit", "one_time_credit"):
+            eligible_credit = (
+                request.use_free_tier_first
+                and state.active_sandboxes < spec.free_tier.max_free_concurrent
+                and avail_free >= total_cost
+            )
+            if eligible_credit and credit_known:
+                can_use_free_tier = True
+                credit_note = f"known_credit_applied({credit_evidence})"
+            elif eligible_credit:
+                # Catalog credit was never checked against an account: do not let it decide.
+                credit_note = f"catalog_credit_not_applied(evidence={credit_evidence})"
+            elif not request.use_free_tier_first:
+                credit_note = "use_free_tier_first=false"
+            else:
+                credit_note = "credit_exhausted_or_concurrency_reached"
         effective_cost = 0.0 if can_use_free_tier else total_cost
         breakdown["free_tier_applied"] = can_use_free_tier
+        breakdown["list_cost_usd"] = total_cost
+        breakdown["credited_cost_usd"] = 0.0 if (
+            spec.free_tier.kind == "unlimited_local"
+            or (
+                request.use_free_tier_first
+                and spec.free_tier.kind in ("monthly_credit", "one_time_credit")
+                and state.active_sandboxes < spec.free_tier.max_free_concurrent
+                and avail_free >= total_cost
+            )
+        ) else total_cost
+        breakdown["catalog_free_credit_usd"] = (
+            None if spec.free_tier.kind == "unlimited_local" else float(spec.free_tier.remaining_usd)
+        )
+        breakdown["free_credit_evidence"] = "self_hosted" if spec.free_tier.kind == "unlimited_local" else credit_evidence
+        breakdown["credit_note"] = credit_note
+        breakdown["cost_basis"] = (
+            "self_hosted_no_usage_charge"
+            if spec.free_tier.kind == "unlimited_local"
+            else ("billing_basis_minus_known_credit" if can_use_free_tier else "provider_billing_basis_list_price")
+        )
         if request.max_cost_usd is not None and effective_cost > request.max_cost_usd:
             reasons.append(f"cost_exceeds_budget({effective_cost}>{request.max_cost_usd})")
 

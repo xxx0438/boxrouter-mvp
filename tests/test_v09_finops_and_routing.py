@@ -220,10 +220,22 @@ class TestV09FinOpsAndRouting(unittest.TestCase):
                     succeeded=True,
                 )
 
-            # Updated 2026-12-24: observed failures lower the reliability estimate;
-            # they exclude the degraded provider only when the task states a
-            # reliability requirement (hard filter), not through a score weight.
+            # Updated 2026-12-24 (fix): latency and reliability are hard filters
+            # only when the task sets max_startup_latency_ms or min_reliability.
+            # Observed failures lower the reliability estimate, but without
+            # min_reliability they do not exclude a provider. In this scenario the
+            # winner can still change without min_reliability, because E2B and
+            # Daytona cost the same and the tie-break uses observed startup
+            # latency, which the failure records raised for the winner
+            # (cold_start_ms=1500, queue_wait_ms=800).
             degraded = br.explain_route(req_agent)
+            self.assertEqual(degraded.selected_provider, other)
+            deg_w = next(c for c in degraded.candidates if c.provider_id == winner)
+            deg_o = next(c for c in degraded.candidates if c.provider_id == other)
+            self.assertEqual(deg_w.total_cost_usd, deg_o.total_cost_usd)
+            self.assertGreater(deg_w.startup_latency_ms, deg_o.startup_latency_ms)
+            self.assertTrue(any(r.startswith("tie_on_cost_lost_tiebreak") for r in degraded.excluded[winner]))
+            self.assertFalse(any(r.startswith("reliability_below_min") for r in degraded.excluded[winner]))
             w_cand = next(c for c in degraded.candidates if c.provider_id == winner)
             o_cand = next(c for c in degraded.candidates if c.provider_id == other)
             self.assertLess(w_cand.reliability, o_cand.reliability)

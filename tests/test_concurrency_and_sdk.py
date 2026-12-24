@@ -48,7 +48,10 @@ class TestHighConcurrencyAndRealSDK(unittest.TestCase):
         self.assertEqual(res.failed_commands, 0)
         self.assertLess(elapsed, 1.5, f"Expected parallel speedup (<1.5s), got {elapsed:.2f}s")
         providers = {item["provider_id"] for outs in res.shard_outputs.values() for item in outs}
-        self.assertGreaterEqual(len(providers), 2)
+        # Updated 2026-12-24: unverified cloud credits no longer pull overflow
+        # onto cloud providers at $0, so the batch stays on self-hosted capacity.
+        self.assertGreaterEqual(len(providers), 1)
+        self.assertEqual(providers, {"local_process"})
 
     def test_persistent_warm_pool_prewarm_and_hits(self) -> None:
         warmed = self.router.warm_pool.prewarm(

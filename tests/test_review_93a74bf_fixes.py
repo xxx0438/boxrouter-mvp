@@ -250,7 +250,7 @@ def _untrusted(allow):
 def test_planner_cloud_provider_choice_follows_list_price(real_router):
     # Provider-selection coverage without unverified free credits. Untrusted
     # code needs microVM isolation, so it cannot stay on local_process.
-    both = real_router.plan_batch(_untrusted(["modal", "e2b"]))
+    both = real_router.plan_batch(_untrusted(["modal", "e2b"]), apply_tenant_policy=False)
     assert {s.provider_id for s in both.shards} == {"e2b"}
     assert all(s.uses_free_tier is False for s in both.shards)
     e2b_cost = _scheduler_cost(real_router.registry.get_spec("e2b"), 1, 2.0, 30) * 10

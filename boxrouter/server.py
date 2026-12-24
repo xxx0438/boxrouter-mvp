@@ -372,7 +372,8 @@ def create_app(
     def dry_run_route(
         req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
-        return app.state.router.explain_route(req).model_dump(mode="json")
+        # Same tenant security policy as spawn (egress hard reject for untrusted).
+        return app.state.router.explain_route(req, tenant_id=principal.tenant_id).model_dump(mode="json")
 
     @app.post("/v1/batch/plan")
     def plan_batch(
@@ -381,7 +382,10 @@ def create_app(
         total = sum(g.count for g in req.groups)
         if total > app.state.max_tasks_per_job:
             raise HTTPException(status_code=413, detail=f"Batch size {total} exceeds max limit {app.state.max_tasks_per_job}")
-        return app.state.router.plan_batch(req).model_dump(mode="json")
+        try:
+            return app.state.router.plan_batch(req, tenant_id=principal.tenant_id).model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
 
     @app.post("/v1/jobs", status_code=202)
     def submit_job(

@@ -190,7 +190,8 @@ def test_batch_savings_assertion_is_meaningful(router):
         plan = router.plan_batch(
             BatchRequest(groups=[BatchTaskGroup(
                 group_id="untrusted_batch", task_type=TaskType.UNTRUSTED_CODE_EVAL, count=20, avg_active_sec=30
-            )])
+            )]),
+            apply_tenant_policy=False,
         )
     assert {s.provider_id for s in plan.shards} == {"e2b"}
     assert plan.estimated_savings_pct > 40.0

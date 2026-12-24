@@ -2,7 +2,7 @@
 
 1. Caller min_isolation cannot lower the task-type profile floor.
 2. Direct spawn / warm-pool acquire treat task_type=untrusted_code_eval as untrusted.
-3. Untrusted spawn is not blocked solely because no provider declares egress support.
+3. Untrusted spawn is blocked when deny_all/allowlist egress cannot be enforced by the provider.
 4. Mixed jobs with unallocated calls report them and finish as partial.
 5. Warm-pool recorded cost uses the stored pack size, not sandboxes_needed recovery.
 6. Spawn-time FinOps idle left unchanged (documented in the developer report).
@@ -149,7 +149,7 @@ def test_spawn_untrusted_task_type_rejects_daytona_without_flag(tmp_path):
             r.close()
 
 
-def test_spawn_untrusted_task_type_accepts_e2b_despite_deny_all_egress(tmp_path):
+def test_spawn_untrusted_task_type_rejects_e2b_when_deny_all_egress_unenforced(tmp_path):
     with patch.dict(os.environ, REAL_KEYS):
         r = _router(tmp_path, "spawn_e2b.db")
         r.policy.set_tenant_policy(
@@ -160,29 +160,20 @@ def test_spawn_untrusted_task_type_accepts_e2b_despite_deny_all_egress(tmp_path)
             ),
         )
         try:
-            # Spy adapter so we do not contact a real provider.
             spy = TimedSpy(r.registry.get_spec("e2b"), duration_ms=5)
             r._adapters["e2b"] = spy
-            box = r.spawn(
-                SandboxRequest(
-                    task_type=TaskType.UNTRUSTED_CODE_EVAL,
-                    allow_providers=["e2b"],
-                    timeout_sec=30,
+            with pytest.raises(PolicyViolationError) as ei:
+                r.spawn(
+                    SandboxRequest(
+                        task_type=TaskType.UNTRUSTED_CODE_EVAL,
+                        allow_providers=["e2b"],
+                        timeout_sec=30,
+                    )
                 )
-            )
-            assert box.provider_id == "e2b"
-            assert box.record.isolation == IsolationLevel.MICROVM
-            # Policy decision must still admit that egress is not network-enforced.
-            dec = r.policy.evaluate(
-                tenant_id="default",
-                request=apply_task_type_security(
-                    SandboxRequest(task_type=TaskType.UNTRUSTED_CODE_EVAL, allow_providers=["e2b"])
-                ),
-            )
-            assert dec.allowed
-            assert dec.egress_enforced_on_network is False
-            assert "e2b" in dec.allowed_providers
-            r.terminate(box.sandbox_id, reason="test_done")
+            dec = ei.value.policy_decision
+            assert dec is not None
+            assert dec.allowed is False
+            assert "egress_policy_not_enforced_by_provider" in dec.rejected_providers.get("e2b", [])
         finally:
             r.close()
 

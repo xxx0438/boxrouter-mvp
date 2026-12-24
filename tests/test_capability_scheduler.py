@@ -57,7 +57,6 @@ def test_default_request_picks_lowest_cost_passing_provider(router):
 
 def test_latency_is_hard_filter_not_weight(router):
     req = SandboxRequest(
-        untrusted_code=True,
         min_isolation=IsolationLevel.GVISOR,
         use_free_tier_first=False,
         expected_duration_sec=60,
@@ -93,7 +92,6 @@ def test_reliability_is_hard_filter(router):
 
 def test_lowest_total_cost_among_passing_and_reasons_for_others(router):
     req = SandboxRequest(
-        untrusted_code=True,
         min_isolation=IsolationLevel.GVISOR,
         use_free_tier_first=False,
         expected_duration_sec=600,
@@ -180,7 +178,6 @@ def test_routing_strategy_cannot_override_hard_filters(router):
     for strat in RoutingStrategy:
         req = SandboxRequest(
             routing_strategy=strat,
-            untrusted_code=True,
             min_isolation=IsolationLevel.GVISOR,
             max_startup_latency_ms=200,
             use_free_tier_first=False,
@@ -191,9 +188,12 @@ def test_routing_strategy_cannot_override_hard_filters(router):
 
 
 def test_security_filters_still_apply(router):
+    # Default tenant deny_all + no provider egress support → untrusted refused.
     d = router.explain_route(SandboxRequest(untrusted_code=True, min_isolation=IsolationLevel.MICROVM))
-    assert d.selected_provider == "e2b"
-    assert "untrusted_code_policy_rejected" in d.excluded["local_process"]
+    assert d.selected_provider is None
+    # Low-level route still reports the untrusted-code capability filter.
+    d2 = router.router.route(SandboxRequest(untrusted_code=True, min_isolation=IsolationLevel.MICROVM))
+    assert "untrusted_code_policy_rejected" in d2.excluded["local_process"]
 
 
 def test_probe_reports_missing_credentials_without_contact(monkeypatch):

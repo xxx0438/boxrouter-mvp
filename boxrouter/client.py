@@ -24,6 +24,7 @@ from boxrouter.models import (
     BatchRequest,
     CostSource,
     ExecResult,
+    IsolationLevel,
     JobRecord,
     ProviderSpec,
     RouteDecision,
@@ -198,11 +199,87 @@ class BoxRouter:
         with self._lock:
             self._adapters[provider_id] = adapter
 
-    def explain_route(self, request: SandboxRequest) -> RouteDecision:
-        return self.router.route(request)
+    def explain_route(self, request: SandboxRequest, tenant_id: str = "default") -> RouteDecision:
+        """Advisory route that applies the same tenant security policy as spawn.
 
-    def plan_batch(self, request: BatchRequest, allow_queued_overflow: bool = True) -> BatchPlan:
-        return self.batch_optimizer.plan_batch(request, allow_queued_overflow=allow_queued_overflow)
+        Untrusted work (including task_type=untrusted_code_eval) is held to the
+        tenant egress mode: deny_all / allowlist rejects providers that do not
+        declare supports_egress_policy; unrestricted does not.
+        """
+        from boxrouter.batch_optimizer import apply_untrusted_task_type_security
+
+        secured = apply_untrusted_task_type_security(request)
+        pol = self.policy.evaluate(tenant_id=tenant_id, request=secured)
+        effective = secured.model_copy(deep=True)
+        effective.allow_providers = list(pol.allowed_providers)
+        if pol.allowed:
+            effective.min_isolation = pol.enforced_min_isolation
+        return self.router.route(effective)
+
+    def apply_tenant_policy_to_batch(
+        self, request: BatchRequest, tenant_id: str = "default"
+    ) -> BatchRequest:
+        """Apply tenant policy (including egress hard reject) to each batch group.
+
+        Matches submit_job: untrusted task types set untrusted_code so restricted
+        egress rejects providers that cannot enforce it. Groups with no eligible
+        provider get allow_providers=[] and stay unallocated (mixed jobs).
+        """
+        from boxrouter.batch_optimizer import TASK_PROFILES, raise_isolation_floor
+        from boxrouter.models import ISOLATION_RANK
+        from boxrouter.policy import PolicyViolationError
+
+        enforced_request = request.model_copy(deep=True)
+        for group in enforced_request.groups:
+            prof = TASK_PROFILES[group.task_type]
+            profile_min = raise_isolation_floor(prof.min_isolation, group.min_isolation)
+            probe_min = group.min_isolation if group.min_isolation is not None else IsolationLevel.PROCESS
+            group_req = SandboxRequest(
+                task_type=group.task_type,
+                vcpu=group.vcpu or 1,
+                ram_gb=group.ram_gb or 1.0,
+                gpu=group.gpu,
+                image=group.image,
+                timeout_sec=max(10, group.avg_active_sec + group.avg_idle_sec),
+                min_isolation=probe_min,
+                privacy_zone=group.privacy_zone,
+                workspace_id=group.workspace_id,
+                allow_providers=group.allow_providers,
+                deny_providers=list(group.deny_providers),
+                untrusted_code=prof.untrusted_code,
+            )
+            try:
+                pol_dec = self.policy.enforce(tenant_id=tenant_id, request=group_req)
+            except PolicyViolationError as exc:
+                dec = getattr(exc, "policy_decision", None)
+                only_no_provider = bool(
+                    dec is not None
+                    and dec.denial_reasons == ["no_provider_satisfies_security_policy"]
+                )
+                if not only_no_provider:
+                    raise
+                group.allow_providers = []
+                group.min_isolation = profile_min
+                continue
+            group.allow_providers = list(pol_dec.allowed_providers)
+            enforced = pol_dec.enforced_min_isolation
+            group.min_isolation = (
+                enforced
+                if ISOLATION_RANK[enforced] >= ISOLATION_RANK[profile_min]
+                else profile_min
+            )
+        return enforced_request
+
+    def plan_batch(
+        self,
+        request: BatchRequest,
+        allow_queued_overflow: bool = True,
+        tenant_id: str = "default",
+        apply_tenant_policy: bool = True,
+    ) -> BatchPlan:
+        """Plan a batch. By default applies tenant policy so untrusted groups agree with spawn."""
+        req = self.apply_tenant_policy_to_batch(request, tenant_id=tenant_id) if apply_tenant_policy else request
+        return self.batch_optimizer.plan_batch(req, allow_queued_overflow=allow_queued_overflow)
 
     def submit_job(
         self,

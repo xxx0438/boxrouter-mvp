@@ -112,34 +112,11 @@ class DurableScheduler:
         from boxrouter.batch_optimizer import TASK_PROFILES, raise_isolation_floor
         from boxrouter.models import ISOLATION_RANK
 
-        enforced_request = request.model_copy(deep=True)
-        for group in enforced_request.groups:
-            prof = TASK_PROFILES[group.task_type]
-            profile_min = raise_isolation_floor(prof.min_isolation, group.min_isolation)
-            probe_min = group.min_isolation if group.min_isolation is not None else IsolationLevel.PROCESS
-            group_req = SandboxRequest(
-                task_type=group.task_type,
-                vcpu=group.vcpu or 1,
-                ram_gb=group.ram_gb or 1.0,
-                gpu=group.gpu,
-                image=group.image,
-                timeout_sec=max(10, group.avg_active_sec + group.avg_idle_sec),
-                min_isolation=probe_min,
-                privacy_zone=group.privacy_zone,
-                workspace_id=group.workspace_id,
-                allow_providers=group.allow_providers,
-                deny_providers=list(group.deny_providers),
-            )
-            pol_dec = self._router.policy.enforce(tenant_id=tenant_id, request=group_req)
-            group.allow_providers = list(pol_dec.allowed_providers)
-            enforced = pol_dec.enforced_min_isolation
-            group.min_isolation = (
-                enforced
-                if ISOLATION_RANK[enforced] >= ISOLATION_RANK[profile_min]
-                else profile_min
-            )
-
-        plan = self._router.plan_batch(enforced_request, allow_queued_overflow=True)
+        # Tenant policy (including egress hard reject for untrusted) before planning.
+        enforced_request = self._router.apply_tenant_policy_to_batch(request, tenant_id=tenant_id)
+        plan = self._router.plan_batch(
+            enforced_request, allow_queued_overflow=True, apply_tenant_policy=False
+        )
         if not plan.shards or sum(s.call_count for s in plan.shards) == 0:
             raise NoEligibleProviderError(
                 "Batch plan produced 0 executable shards/tasks; no eligible provider satisfies the requested specifications"
@@ -257,7 +234,9 @@ class DurableScheduler:
                             can_replan = False
                             break
                 if can_replan:
-                    alt_plan = self._router.plan_batch(alt_req, allow_queued_overflow=True)
+                    alt_plan = self._router.plan_batch(
+                        alt_req, allow_queued_overflow=True, tenant_id=tenant_id, apply_tenant_policy=False
+                    )
                     if alt_plan.shards and alt_plan.unallocated_calls == 0:
                         alt_budget, _, alt_rows = _build_tasks_and_reserve(alt_req, alt_plan)
                         if alt_budget.allowed:
@@ -296,6 +275,7 @@ class DurableScheduler:
                         workspace_id=grp.workspace_id,
                         allow_providers=grp.allow_providers,
                         deny_providers=list(grp.deny_providers),
+                        untrusted_code=prof.untrusted_code,
                     )
                     try:
                         dg_pol = self._router.policy.enforce(tenant_id=tenant_id, request=dg_group_req)
@@ -310,7 +290,9 @@ class DurableScheduler:
                         else profile_min
                     )
                 if policy_ok:
-                    dg_plan = self._router.plan_batch(dg_req, allow_queued_overflow=True)
+                    dg_plan = self._router.plan_batch(
+                        dg_req, allow_queued_overflow=True, tenant_id=tenant_id, apply_tenant_policy=False
+                    )
                     if dg_plan.shards and dg_plan.unallocated_calls == 0:
                         dg_budget, _, dg_rows = _build_tasks_and_reserve(dg_req, dg_plan)
                         if dg_budget.allowed:

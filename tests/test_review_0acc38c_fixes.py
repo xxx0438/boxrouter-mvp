@@ -109,19 +109,18 @@ def test_execute_batch_rejects_untrusted_on_provider_planning_would_exclude(tmp_
             r.close()
 
 
-def test_submit_job_still_runs_untrusted_on_e2b_microvm(tmp_path):
+def test_submit_job_rejects_untrusted_on_e2b_without_egress_enforcement(tmp_path):
     with patch.dict(os.environ, REAL_KEYS):
         r = _router(tmp_path, "e2b_ok.db")
         try:
             spy = TimedSpy(r.registry.get_spec("e2b"), 600_000.0)
             r.register_adapter("e2b", spy)
-            # plan_batch accepts e2b for untrusted; submit_job must too.
             plan = r.plan_batch(_untrusted("e2b"))
-            assert plan.unallocated_calls == 0
-            assert {s.provider_id for s in plan.shards} == {"e2b"}
-            job = r.submit_job(_untrusted("e2b"))
-            assert job.total_tasks == 4
-            assert all(t.provider_id == "e2b" for t in r.store.list_tasks(job.job_id, limit=10))
+            assert plan.unallocated_calls == 4
+            assert plan.shards == []
+            with pytest.raises(NoEligibleProviderError):
+                r.submit_job(_untrusted("e2b"))
+            assert spy.batch_calls == 0
         finally:
             r.close()
 

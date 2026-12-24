@@ -256,6 +256,8 @@ class PolicyEngine:
         eff_egress = egress_override or rule.default_egress
         # Untrusted code raises the isolation floor to at least gVisor here; task-type
         # profiles (e.g. untrusted_code_eval → microVM) raise further via apply_task_type_security.
+        # Restricted egress (deny_all / allowlist) is a hard reject when the provider cannot
+        # enforce it; see supports_egress_policy check below.
         enforced_min_iso = request.min_isolation
         if request.untrusted_code:
             if ISOLATION_RANK[enforced_min_iso] < ISOLATION_RANK[IsolationLevel.GVISOR]:
@@ -276,13 +278,14 @@ class PolicyEngine:
                 reasons.append("untrusted_code_policy_rejected")
             if ISOLATION_RANK[spec.effective_isolation()] < ISOLATION_RANK[enforced_min_iso]:
                 reasons.append(f"isolation_below_policy({spec.effective_isolation().value}<{enforced_min_iso.value})")
-            # Egress policy is recorded for transparency but is not a hard reject.
-            # No catalog provider currently declares supports_egress_policy, so rejecting
-            # on that flag would make every untrusted spawn impossible — including E2B
-            # microVM, which the batch path correctly accepts for untrusted_code_eval.
-            # Isolation + supports_untrusted_code remain the hard security filter; the
-            # decision still reports egress_enforced_on_network=False when providers
-            # cannot enforce deny-all / allowlist on the wire.
+            # Hard reject: deny_all / allowlist egress is required for untrusted code, and
+            # the provider must actually enforce it. No catalog provider currently declares
+            # supports_egress_policy, so untrusted work is refused until an adapter does.
+            # Unrestricted egress skips this rule. Allowlist is also a restriction the
+            # provider may be unable to enforce, so it is treated like deny_all here.
+            if eff_egress.mode in (EgressMode.DENY_ALL, EgressMode.ALLOWLIST) and request.untrusted_code:
+                if not getattr(spec.capabilities, "supports_egress_policy", False):
+                    reasons.append("egress_policy_not_enforced_by_provider")
 
             if reasons:
                 rejected_pids[spec.id] = reasons

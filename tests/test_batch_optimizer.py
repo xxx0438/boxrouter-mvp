@@ -60,7 +60,8 @@ class TestBatchCostOptimizer(unittest.TestCase):
                     )
                 ]
             )
-            plan = self.router.plan_batch(req)
+            # Planner-only: tenant egress hard reject is covered elsewhere.
+            plan = self.router.plan_batch(req, apply_tenant_policy=False)
             self.assertEqual(plan.total_calls, 20)
             self.assertEqual(plan.unallocated_calls, 0)
             # Updated 2026-12-24: Daytona's default sandbox class is a Linux container

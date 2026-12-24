@@ -123,10 +123,8 @@ class TestV08SecurityGovernance(unittest.TestCase):
                 self.assertFalse(r_bad.json()["allowed"])
                 self.assertTrue(any("unpinned_image_digest" in x for x in r_bad.json()["denial_reasons"]))
 
-                # Untrusted_code with DENY_ALL egress: isolation + supports_untrusted_code
-                # are the hard filter. No catalog provider declares supports_egress_policy,
-                # so lacking that flag must not reject E2B microVM; the decision still
-                # reports egress_enforced_on_network=False.
+                # Truthful egress check: untrusted_code with DENY_ALL egress rejects providers
+                # whose adapters do not enforce egress policy (e2b reports supports_egress_policy=False)
                 r_no_egress = client.post(
                     "/v1/policy/evaluate",
                     headers=headers,
@@ -137,16 +135,13 @@ class TestV08SecurityGovernance(unittest.TestCase):
                     },
                 )
                 self.assertEqual(r_no_egress.status_code, 200)
-                body = r_no_egress.json()
-                self.assertTrue(body["allowed"])
-                self.assertIn("e2b", body["allowed_providers"])
-                self.assertFalse(body["egress_enforced_on_network"])
-                self.assertNotIn(
+                self.assertFalse(r_no_egress.json()["allowed"])
+                self.assertIn(
                     "egress_policy_not_enforced_by_provider",
-                    body.get("rejected_providers", {}).get("e2b", []),
+                    r_no_egress.json()["rejected_providers"]["e2b"],
                 )
 
-                # Pinned digest image allowed on E2B when microvm isolation is requested without unimplemented egress enforcement
+                # Trusted request with pinned digest and microvm isolation still allows E2B
                 r_ok = client.post(
                     "/v1/policy/evaluate",
                     headers=headers,

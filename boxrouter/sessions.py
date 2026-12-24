@@ -576,7 +576,10 @@ class SessionManager:
             except KeyError:
                 pass
             gpu_hours = (req.timeout_sec / 3600.0) if sess.gpu else 0.0
-            budget_res = self._router.finops.check_budget(
+            # R-4: atomically check AND reserve so a successful native resume is accounted
+            # like any other task (previously a read-only check let pause/resume loops run
+            # without ever incrementing daily_tasks).
+            budget_res, resume_res_id = self._router.finops.reserve_budget(
                 tenant_id=tenant_id,
                 estimated_cost_usd=est_cost,
                 provider_id=sess.provider_id,
@@ -584,6 +587,8 @@ class SessionManager:
                 task_count=1,
                 gpu_hours=gpu_hours,
                 concurrent_increment=0,
+                concurrent_count=0,
+                ttl_sec=max(60, req.timeout_sec + 30),
             )
             if not budget_res.allowed:
                 self._router.store.log_event(
@@ -598,7 +603,23 @@ class SessionManager:
                     result=budget_res,
                     action=budget_res.action,
                 )
-            self._router.resume(sess.sandbox_id)
+            try:
+                self._router.resume(sess.sandbox_id)
+                self._router.finops.record_execution_cost(
+                    tenant_id=tenant_id,
+                    provider_id=sess.provider_id,
+                    estimated_cost_usd=est_cost,
+                    runtime_calculated_cost_usd=est_cost,
+                    sandbox_id=sess.sandbox_id,
+                    project_id=req.project_id,
+                    agent_id=req.agent_id,
+                    task_type="session_resume",
+                    duration_sec=max(1.0, float(req.timeout_sec)),
+                    vcpu=sess.vcpu,
+                    gpu_hours=gpu_hours,
+                )
+            finally:
+                self._router.finops.release_budget_reservation(resume_res_id)
             sess.state = SessionState.ACTIVE
         elif sess.pause_strategy == PauseStrategy.SNAPSHOT_REBUILD and sess.last_snapshot_id:
             snap = self.get_snapshot(sess.last_snapshot_id, tenant_id=tenant_id)

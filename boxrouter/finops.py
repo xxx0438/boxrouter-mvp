@@ -1092,8 +1092,16 @@ class FinOpsEngine:
         exclude_reservation_id: Optional[str] = None,
         concurrent_count: Optional[int] = None,
         job_id: Optional[str] = None,
+        transfer_reservation_id: Optional[str] = None,
     ) -> Tuple[BudgetCheckResult, Optional[str]]:
-        """Atomically check FinOps budget and reserve capacity in SQLite (prevents TOCTOU races)."""
+        """Atomically check FinOps budget and reserve capacity in SQLite (prevents TOCTOU races).
+
+        When ``transfer_reservation_id`` names a live reservation owned by ``tenant_id``
+        (e.g. the per-task reservation ``bres_tsk_{task_id}`` created by ``submit_job``),
+        the check excludes that reservation and, if allowed, the reservation is updated in
+        place and its id returned instead of inserting a second row. The executing task
+        therefore keeps holding exactly one slot while it runs.
+        """
         now = _utc_now()
         now_iso = now.isoformat()
         exp_iso = (now + timedelta(seconds=max(10, ttl_sec))).isoformat()
@@ -1105,6 +1113,18 @@ class FinOpsEngine:
                     "DELETE FROM finops_budget_reservations WHERE expires_at <= ?",
                     (now_iso,),
                 )
+                transfer_row = None
+                if transfer_reservation_id:
+                    transfer_row = self.store._conn.execute(
+                        """
+                        SELECT reservation_id, expires_at FROM finops_budget_reservations
+                        WHERE reservation_id = ? AND tenant_id = ? AND expires_at > ?
+                        """,
+                        (transfer_reservation_id, tenant_id, now_iso),
+                    ).fetchone()
+                effective_exclude = exclude_reservation_id
+                if transfer_row is not None:
+                    effective_exclude = transfer_reservation_id
                 result = self._evaluate_budget_locked(
                     tenant_id=tenant_id,
                     estimated_cost_usd=estimated_cost_usd,
@@ -1115,11 +1135,33 @@ class FinOpsEngine:
                     task_count=task_count,
                     gpu_hours=gpu_hours,
                     concurrent_increment=concurrent_increment,
-                    exclude_reservation_id=exclude_reservation_id,
+                    exclude_reservation_id=effective_exclude,
                 )
                 if not result.allowed:
                     self.store._conn.execute("COMMIT")
                     return result, None
+                if transfer_row is not None:
+                    # Transfer: reuse the caller's existing slot instead of double-reserving.
+                    kept_exp = str(transfer_row["expires_at"])
+                    self.store._conn.execute(
+                        """
+                        UPDATE finops_budget_reservations
+                        SET provider_id = ?, estimated_cost_usd = ?, task_count = ?, gpu_hours = ?,
+                            concurrent_count = ?, expires_at = ?
+                        WHERE reservation_id = ?
+                        """,
+                        (
+                            provider_id or "*",
+                            round(estimated_cost_usd, 6),
+                            max(1, int(task_count)),
+                            round(max(0.0, float(gpu_hours)), 6),
+                            stored_conc,
+                            max(kept_exp, exp_iso),
+                            transfer_reservation_id,
+                        ),
+                    )
+                    self.store._conn.execute("COMMIT")
+                    return result, str(transfer_reservation_id)
                 res_id = f"bres_{uuid.uuid4().hex[:14]}"
                 self.store._conn.execute(
                     """
@@ -1245,6 +1287,20 @@ class FinOpsEngine:
                 except Exception:
                     pass
                 raise
+
+    def mark_reservation_not_executing(self, reservation_id: Optional[str]) -> None:
+        """Reset a transferred task reservation's concurrency slot after an execution attempt fails.
+
+        The reservation itself is kept (the queued task still owns its daily-task slot for a
+        retry), but it no longer counts as an in-flight concurrent execution.
+        """
+        if not reservation_id:
+            return
+        with self.store._lock:
+            self.store._conn.execute(
+                "UPDATE finops_budget_reservations SET concurrent_count = 0 WHERE reservation_id = ?",
+                (reservation_id,),
+            )
 
     def release_budget_reservation(self, reservation_id: Optional[str]) -> None:
         if not reservation_id:

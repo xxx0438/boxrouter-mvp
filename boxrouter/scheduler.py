@@ -615,6 +615,21 @@ class DurableScheduler:
                     runtime_sec = max(0.001, res.duration_ms / 1000.0)
                     raw_m = spec.pricing.estimate_cost_usd(task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu)
                     measured = round(raw_m * spec.pricing.batch_discount_multiplier, 6)
+                    # R-2: record FinOps cost (daily task count) and release the task's
+                    # submit_job reservation, mirroring _execute_claimed_batch.
+                    self._router.finops.record_execution_cost(
+                        tenant_id=task.tenant_id,
+                        provider_id=task.provider_id,
+                        estimated_cost_usd=task.estimated_cost_usd,
+                        runtime_calculated_cost_usd=measured,
+                        sandbox_id=f"batch_{task.task_id}",
+                        job_id=task.job_id,
+                        task_id=task.task_id,
+                        duration_sec=runtime_sec,
+                        vcpu=task.vcpu,
+                        gpu_hours=(runtime_sec / 3600.0) if task.gpu else 0.0,
+                    )
+                    self._router.finops.release_budget_reservation(task_res_id)
                     self._finalize_task(task, f"batch_{task.task_id}", res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
                 finally:
                     self._router.registry.release_capacity(task.provider_id, task.estimated_cost_usd, 0.0, False, lease_id=lease_id)
@@ -708,6 +723,11 @@ class DurableScheduler:
                     failure_category="retry_exhausted",
                     final_error=err_str,
                 )
+
+        except BaseException:
+            # R-3: KeyboardInterrupt / SystemExit etc. must not leak bres_tsk_{task_id}.
+            self._router.finops.release_budget_reservation(task_res_id)
+            raise
 
     @staticmethod
     def _is_capacity_wait(exc: Exception, err_str: str) -> bool:

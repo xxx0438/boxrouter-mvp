@@ -234,6 +234,20 @@ class BoxRouter:
             snap["providers"] = self.registry.snapshot_status()
         return snap
 
+    def _release_attempt_reservation(self, budget_res_id: Optional[str], task_res_id: Optional[str]) -> None:
+        """Release the budget reservation taken for one spawn attempt.
+
+        If the attempt transferred the task's own submit_job reservation in place
+        (budget_res_id == task_res_id), the reservation is kept so the queued task does not
+        lose its slot before a retry; only its in-flight concurrency count is reset.
+        """
+        if not budget_res_id:
+            return
+        if task_res_id and budget_res_id == task_res_id:
+            self.finops.mark_reservation_not_executing(budget_res_id)
+            return
+        self.finops.release_budget_reservation(budget_res_id)
+
     def spawn(
         self,
         request: Optional[SandboxRequest] = None,
@@ -276,6 +290,13 @@ class BoxRouter:
         candidate_map = {c.provider_id: c for c in decision.candidates}
 
         # 2. Enforce FinOps budget BEFORE reserving capacity or spawning any sandbox
+        # A task executing an already reserved job carries its own reservation
+        # (bres_tsk_{task_id}); the pre-checks must not count that slot against itself (R-1).
+        pre_task_res_id = (
+            req.metadata.get("_budget_reservation_id")
+            if isinstance(req.metadata, dict)
+            else None
+        )
         primary_cand = candidate_map[decision.selected_provider]
         est_gpu_hours = (effective_req.timeout_sec / 3600.0) if effective_req.gpu else 0.0
         budget_res = self.finops.check_budget(
@@ -287,6 +308,7 @@ class BoxRouter:
             duration_sec=effective_req.timeout_sec,
             task_count=1,
             gpu_hours=est_gpu_hours,
+            exclude_reservation_id=pre_task_res_id,
         )
         if not budget_res.allowed:
             action = budget_res.action
@@ -306,6 +328,7 @@ class BoxRouter:
                         duration_sec=effective_req.timeout_sec,
                         task_count=1,
                         gpu_hours=est_gpu_hours,
+                        exclude_reservation_id=pre_task_res_id,
                     ).allowed
                 ]
                 if eligible_cheaper:
@@ -354,6 +377,7 @@ class BoxRouter:
                         agent_id=downgraded_req.agent_id,
                         provider_id=p,
                         duration_sec=downgraded_req.timeout_sec,
+                        exclude_reservation_id=pre_task_res_id,
                     ).allowed
                 ]
                 if dg_eligible:
@@ -423,7 +447,9 @@ class BoxRouter:
                 task_count=1,
                 gpu_hours=req_gpu_hours,
                 ttl_sec=max(60, req.timeout_sec + 30),
-                exclude_reservation_id=task_res_id,
+                # Transfer the task's own submit_job reservation (bres_tsk_{task_id}) in place
+                # instead of inserting a second reservation next to it (R-1 double reservation).
+                transfer_reservation_id=task_res_id,
             )
             if not cand_budget.allowed:
                 last_budget_rejection = cand_budget
@@ -436,10 +462,10 @@ class BoxRouter:
                     pid, cand.estimated_cost_usd, cand.uses_free_tier, ttl_sec=max(60, req.timeout_sec + 30)
                 )
             except BaseException:
-                self.finops.release_budget_reservation(budget_res_id)
+                self._release_attempt_reservation(budget_res_id, task_res_id)
                 raise
             if not lease_id:
-                self.finops.release_budget_reservation(budget_res_id)
+                self._release_attempt_reservation(budget_res_id, task_res_id)
                 non_budget_failures += 1
                 errors.append(f"{pid}: capacity reservation raced/full")
                 continue
@@ -540,7 +566,7 @@ class BoxRouter:
                 return SandboxSession(self, record)
             except Exception as exc:
                 non_budget_failures += 1
-                self.finops.release_budget_reservation(budget_res_id)
+                self._release_attempt_reservation(budget_res_id, task_res_id)
                 budget_res_id = None
                 if not lease_bound:
                     self.registry.release_capacity(
@@ -566,7 +592,7 @@ class BoxRouter:
                     extra_secrets=raw_secrets,
                 )
             except BaseException:
-                self.finops.release_budget_reservation(budget_res_id)
+                self._release_attempt_reservation(budget_res_id, task_res_id)
                 budget_res_id = None
                 if not lease_bound:
                     self.registry.release_capacity(

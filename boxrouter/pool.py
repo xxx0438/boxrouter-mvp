@@ -179,7 +179,9 @@ class WarmSandboxPool:
                 concurrent_increment=0,
                 concurrent_count=0,
                 ttl_sec=60,
-                exclude_reservation_id=task_res_id,
+                # Transfer the task's own submit_job reservation in place rather than
+                # holding a second reservation beside it while the checkout runs (R-1).
+                transfer_reservation_id=task_res_id,
             )
             if not budget_res.allowed:
                 if budget_res.action in (
@@ -255,7 +257,12 @@ class WarmSandboxPool:
                         return hit_session
                     self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
             finally:
-                self._router.finops.release_budget_reservation(pool_res_id)
+                if pool_res_id and task_res_id and pool_res_id == task_res_id:
+                    # Transferred task reservation: a hit already released it above; on a miss
+                    # or error keep it so the following spawn() can transfer it again.
+                    pass
+                else:
+                    self._router.finops.release_budget_reservation(pool_res_id)
 
         with self._lock:
             self._misses += 1

@@ -1142,6 +1142,30 @@ class SessionManager:
                 except Exception:
                     pass
                 rebuilt_sandbox_id = None
+            # BaseException (e.g. KeyboardInterrupt) between adapter.spawn and save_sandbox
+            # leaves no sandbox row. Clean the provider-side marker before the update below
+            # clears resume_sandbox_id, which is the only link recovery could follow later.
+            try:
+                with self._router.store._lock:
+                    prow = self._router.store._conn.execute(
+                        """
+                        SELECT resume_sandbox_id FROM agent_sessions
+                        WHERE session_id = ? AND tenant_id = ? AND state = ?
+                          AND COALESCE(resume_owner, '') = COALESCE(?, '')
+                          AND COALESCE(resume_token, '') = COALESCE(?, '')
+                        """,
+                        (
+                            session_id,
+                            tenant_id,
+                            SessionState.RESUMING.value,
+                            self._resume_owner,
+                            resume_token,
+                        ),
+                    ).fetchone()
+                if prow is not None and prow["resume_sandbox_id"]:
+                    self._router.discard_unrecorded_spawn_marker(str(prow["resume_sandbox_id"]))
+            except Exception:
+                pass
             with self._router.store._lock:
                 # Failed attempt: back to paused ONLY if our resume claim still owns the row
                 # (never overwrite CLOSED). Keep resume_token only if this attempt was already

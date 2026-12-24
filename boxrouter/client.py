@@ -622,6 +622,15 @@ class BoxRouter:
                     extra_secrets=raw_secrets,
                 )
             except BaseException:
+                if spawn_marker and planned_for_marker:
+                    # KeyboardInterrupt/SystemExit after adapter.spawn returned and before
+                    # save_sandbox: the Exception handler above is not entered, and the resume
+                    # failure path then clears resume_sandbox_id, so abandoned-resume recovery
+                    # could never find the marker. Remove the unrecorded marker now.
+                    try:
+                        self.discard_unrecorded_spawn_marker(planned_for_marker)
+                    except Exception:
+                        pass
                 self._release_attempt_reservation(budget_res_id, task_res_id)
                 budget_res_id = None
                 if not lease_bound:

@@ -141,10 +141,21 @@ def test_expected_duration_changes_cost_basis(router):
     assert cand(d2, "e2b").total_cost_usd == pytest.approx(cand(d, "e2b").total_cost_usd / 10, abs=1e-7)
 
 
-def test_memory_preserving_resume_requirement(router):
+@pytest.mark.parametrize("docker_available", [False, True])
+def test_memory_preserving_resume_requirement(router, docker_available):
+    # Fixed 2026-12-25: docker_local (docker pause freezes memory) also satisfies
+    # memory-preserving resume and is self-hosted, so it is the lowest-cost choice
+    # on hosts with a working Docker daemon (e.g. GitHub runners). Pin the Docker
+    # probe so the expectation is explicit for both kinds of host.
     req = SandboxRequest(require_memory_preserving_resume=True, use_free_tier_first=False)
-    d = router.explain_route(req)
-    assert d.selected_provider == "e2b"
+    with patch.object(router.registry, "docker_runtime_available", return_value=docker_available):
+        d = router.explain_route(req)
+    if docker_available:
+        assert d.selected_provider == "docker_local"
+        assert "e2b" in [d.selected_provider] + d.fallback_chain
+    else:
+        assert d.selected_provider == "e2b"
+        assert "docker_local" in d.excluded
     assert "resume_does_not_preserve_memory(memory=no)" in d.excluded["daytona"]
     assert "resume_does_not_preserve_memory(memory=no)" in d.excluded["modal"]
     assert "resume_does_not_preserve_memory(memory=no)" in d.excluded["local_process"]

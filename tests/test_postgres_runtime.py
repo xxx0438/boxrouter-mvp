@@ -126,13 +126,23 @@ def test_pg_failure_modes_never_create_sqlite_file(tmp_path: Path) -> None:
         )
     assert not sqlite_file.exists()
 
-    # 2. Unreachable PostgreSQL endpoint
-    with pytest.raises(RuntimeError, match="PostgreSQL connection failed"):
+    # 2. Unreachable PostgreSQL endpoint. Fixed 2026-12-25: without the optional
+    # psycopg driver (CI installs plain `pip install .`) the backend refuses
+    # earlier, naming the missing driver; either way it must refuse and never
+    # fall back to SQLite. The missing-driver path is also covered in step 3.
+    try:
+        import psycopg  # noqa: F401
+
+        unreachable_expected = "PostgreSQL connection failed"
+    except ImportError:
+        unreachable_expected = "requires psycopg"
+    with pytest.raises(RuntimeError, match=unreachable_expected) as unreachable_exc:
         BoxRouter(
             db_path=str(sqlite_file),
             database_url="postgresql://boxrouter:boxrouter@127.0.0.1:1/boxrouter_test",
             enable_ttl_reaper=False,
         )
+    assert "Refusing to fall back to SQLite" in str(unreachable_exc.value)
     assert not sqlite_file.exists()
 
     # 3. Missing psycopg driver

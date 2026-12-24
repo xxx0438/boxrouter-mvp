@@ -1,6 +1,8 @@
 """Regression tests for challenge 4d43b43 findings (U-1, U-2, U-3, O-1, O-2, T-1 tight budget)."""
 from __future__ import annotations
 
+import os
+
 import subprocess
 import sys
 import textwrap
@@ -12,6 +14,7 @@ import pytest
 from boxrouter.client import BoxRouter
 from boxrouter.finops import BudgetExceededError, OverBudgetAction
 from boxrouter.models import (
+    IsolationLevel,
     BatchRequest,
     InvocationMode,
     SandboxRequest,
@@ -75,6 +78,10 @@ def _batch_job_req(count: int, provider: str = "modal") -> BatchRequest:
                 avg_idle_sec=0,
                 vcpu=1,
                 ram_gb=0.5,
+                # Simulated cloud reports PROCESS isolation; pin the floor so these
+                # adapter-retry tests can run without live provider credentials.
+                min_isolation=IsolationLevel.PROCESS,
+                allow_sandbox_reuse=False,
                 commands=[f"echo task_{i}" for i in range(count)],
                 allow_providers=[provider],
             )

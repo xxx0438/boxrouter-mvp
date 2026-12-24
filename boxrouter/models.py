@@ -252,8 +252,11 @@ class PricingSpec(CompatBaseModel):
             pack = max(1, calls_per_reused_sandbox)
             sandboxes = math.ceil(call_count / pack)
             avg_calls_in_box = call_count / sandboxes
+            # Idle time is billed like ephemeral unless a sourced flag says a warm
+            # sandbox is not billed while idle (handled by callers that zero idle).
+            # Do not invent a +1 s overhead: that had no billing source.
             total_box_sec = max(
-                int(math.ceil(avg_calls_in_box * (active_sec_per_call + 1))),
+                int(math.ceil(avg_calls_in_box * (active_sec_per_call + idle_sec_per_call))),
                 self.min_billable_sec,
                 self.billing_unit_sec,
             )

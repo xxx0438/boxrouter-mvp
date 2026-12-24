@@ -1005,12 +1005,16 @@ class BoxRouter:
                 now = datetime.now(timezone.utc)
                 elapsed_sec = max(0.01, (now - rec.created_at).total_seconds())
                 spec = self.registry.get_spec(rec.provider_id)
-                actual_cost = spec.pricing.estimate_cost_usd(
+                from boxrouter.router import WorkloadAwareRouter
+                # timeout_sec must satisfy SandboxRequest's ge=10; billing uses elapsed_sec.
+                term_req = SandboxRequest(
                     vcpu=rec.vcpu,
                     ram_gb=rec.ram_gb,
-                    duration_sec=elapsed_sec,
                     gpu=rec.gpu,
+                    timeout_sec=max(10, int(elapsed_sec)),
                 )
+                actual_cost, _ = WorkloadAwareRouter.compute_total_cost(spec, term_req, elapsed_sec)
+                actual_cost = round(float(actual_cost), 6)
                 rec.actual_cost_usd = actual_cost
                 rec.cost_source = CostSource.RUNTIME_MEASURED
                 rec.state = SandboxState.TERMINATED

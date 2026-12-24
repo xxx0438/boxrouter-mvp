@@ -220,13 +220,16 @@ def _plan_e2b_short(router, count, reuse=None):
 
 def test_planner_mode_for_short_e2b_calls(real_router):
     # U-3 coverage: the planner itself (not a SQL update) decides the mode.
-    # On E2B's published per-second basis there is no per-invocation fee, so
-    # short E2B calls are planned as ephemeral, one call or many.
+    # With warm-pool idle billed like ephemeral (and no unsourced +1 s), warm pool
+    # ties ephemeral on CPU-seconds when per_invocation is 0 and wins on fewer
+    # sandboxes. Disable reuse to assert the ephemeral path; with reuse, expect warm.
     for count in (1, 40):
-        plan = _plan_e2b_short(real_router, count)
+        plan = _plan_e2b_short(real_router, count, reuse=False)
         assert plan.unallocated_calls == 0
         assert {s.provider_id for s in plan.shards} == {"e2b"}
         assert {s.invocation_mode for s in plan.shards} == {InvocationMode.EPHEMERAL_PER_CALL}, count
+    warm = _plan_e2b_short(real_router, 40, reuse=True)
+    assert {s.invocation_mode for s in warm.shards} == {InvocationMode.WARM_POOL_REUSE}
     # Self-hosted scripts are planned as warm-pool reuse.
     local = real_router.plan_batch(
         BatchRequest(groups=[BatchTaskGroup(

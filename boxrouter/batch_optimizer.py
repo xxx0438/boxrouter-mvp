@@ -134,6 +134,16 @@ def batch_idle_exclusion_sourced(spec: ProviderSpec) -> bool:
     return billing.get("batch_billed_active_only") is True and bool(billing.get("batch_billed_active_only_sources"))
 
 
+def warm_pool_idle_exclusion_sourced(spec: ProviderSpec) -> bool:
+    """True only if provider_capabilities.yaml records, with sources, that a
+    reused warm sandbox is not billed while idle between calls. Otherwise warm
+    pool idle time is billed like ephemeral idle time."""
+    billing = (spec.execution_profile or {}).get("billing", {}) or {}
+    return billing.get("warm_pool_idle_not_billed") is True and bool(
+        billing.get("warm_pool_idle_not_billed_sources")
+    )
+
+
 def _prefer_on_tie(candidate: InvocationMode, current: InvocationMode) -> bool:
     """On equal cost, ephemeral wins over pause/resume session mode.
 
@@ -202,6 +212,9 @@ class BatchCostOptimizer:
                 **{**kwargs, "mode": InvocationMode.EPHEMERAL_PER_CALL}
             )
             return round(cost * pricing.batch_discount_multiplier, 6), boxes
+        if mode == InvocationMode.WARM_POOL_REUSE and warm_pool_idle_exclusion_sourced(spec):
+            # Sourced: warm sandbox not billed while idle; price active time only.
+            kwargs = {**kwargs, "idle_sec_per_call": 0}
         if mode == InvocationMode.PAUSE_RESUME_SESSION:
             paused = paused_idle_pricing(spec)
             if paused[0] == "rate":
@@ -656,6 +669,7 @@ class BatchCostOptimizer:
         mode: InvocationMode,
         idle_sec: float = 0.0,
         calls_per_reused_sandbox: int = 10,
+        shard_call_count: int = 1,
     ) -> float:
         """Cost of one executed call on the same sourced billing basis as planning.
 
@@ -663,7 +677,26 @@ class BatchCostOptimizer:
         seconds, priced by the mode rules in _mode_cost (sourced rates, sourced
         minimums and fees only, no catalog batch discount, paused idle as running
         when paused billing is unknown, batch idle like ephemeral unless sourced).
+
+        For warm_pool_reuse, pass the shard's call_count and the group's
+        calls_per_reused_sandbox so the recorded cost uses the same packing as
+        the plan. The return value is an equal share of that packed shard cost.
         """
+        n = max(1, int(shard_call_count or 1))
+        pack = max(1, int(calls_per_reused_sandbox or 10))
+        if mode == InvocationMode.WARM_POOL_REUSE and n > 1:
+            cost, _ = self._mode_cost(
+                spec,
+                vcpu=vcpu,
+                ram_gb=ram_gb,
+                active_sec_per_call=max(0.0, float(runtime_sec)),
+                call_count=n,
+                mode=mode,
+                idle_sec_per_call=max(0.0, float(idle_sec or 0)),
+                gpu=gpu,
+                calls_per_reused_sandbox=pack,
+            )
+            return round(float(cost) / n, 6)
         cost, _ = self._mode_cost(
             spec,
             vcpu=vcpu,
@@ -673,7 +706,7 @@ class BatchCostOptimizer:
             mode=mode,
             idle_sec_per_call=max(0.0, float(idle_sec or 0)),
             gpu=gpu,
-            calls_per_reused_sandbox=calls_per_reused_sandbox,
+            calls_per_reused_sandbox=pack,
         )
         return round(float(cost), 6)
 

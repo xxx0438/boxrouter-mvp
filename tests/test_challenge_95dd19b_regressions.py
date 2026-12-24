@@ -42,6 +42,7 @@ def _batch_req(count: int, allow_providers: list[str] | None = None) -> BatchReq
                 ram_gb=0.5,
                 avg_active_sec=10,
                 avg_idle_sec=0,
+                allow_sandbox_reuse=False,
                 allow_providers=allow_providers,
                 commands=["echo hi"] * count,
             )

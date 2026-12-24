@@ -159,12 +159,11 @@ class WarmSandboxPool:
         if allow_pool_checkout:
             try:
                 spec = self._router.registry.get_spec(target_pid)
-                est_cost = spec.pricing.estimate_cost_usd(
-                    vcpu=request.vcpu,
-                    ram_gb=request.ram_gb,
-                    duration_sec=request.timeout_sec,
-                    gpu=request.gpu,
+                from boxrouter.router import WorkloadAwareRouter
+                est_cost, _ = WorkloadAwareRouter.compute_total_cost(
+                    spec, request, float(request.timeout_sec)
                 )
+                est_cost = round(float(est_cost), 6)
             except KeyError:
                 pass
             budget_res, pool_res_id = self._router.finops.reserve_budget(

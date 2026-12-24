@@ -48,7 +48,7 @@ def _router(tmp_path, name="r.db"):
     return r
 
 
-def _run(tmp_path, pid, task_type, count, active, idle, runtime_sec, name="r.db", mutate=None):
+def _run(tmp_path, pid, task_type, count, active, idle, runtime_sec, name="r.db", mutate=None, allow_reuse=None):
     with patch.dict(os.environ, REAL_KEYS):
         r = _router(tmp_path, name)
         try:
@@ -59,6 +59,7 @@ def _run(tmp_path, pid, task_type, count, active, idle, runtime_sec, name="r.db"
             group = BatchTaskGroup(
                 group_id="g", task_type=task_type, count=count, avg_active_sec=active, avg_idle_sec=idle,
                 allow_providers=[pid], commands=["echo a"] * count,
+                allow_sandbox_reuse=allow_reuse,
             )
             req = BatchRequest(groups=[group])
             plan = r.plan_batch(req)
@@ -99,7 +100,7 @@ def _sums(out):
     ],
 )
 def test_recorded_batch_job_cost_matches_planned_sourced_cost(tmp_path, pid, runtime, planned):
-    out = _run(tmp_path, pid, TaskType.CI_BUILD_TEST, 4, runtime, 0, runtime)
+    out = _run(tmp_path, pid, TaskType.CI_BUILD_TEST, 4, runtime, 0, runtime, allow_reuse=False)
     assert out["res"].succeeded_commands == 4
     assert all(t.invocation_mode == InvocationMode.BATCH_JOB for t in out["tasks"])
     assert out["spy"].batch_calls == 1
@@ -116,7 +117,7 @@ def test_recorded_batch_job_cost_matches_planned_sourced_cost(tmp_path, pid, run
 
 
 def test_short_daytona_batch_no_longer_uses_catalog_minimum(tmp_path):
-    out = _run(tmp_path, "daytona", TaskType.CI_BUILD_TEST, 4, 2, 0, 2)
+    out = _run(tmp_path, "daytona", TaskType.CI_BUILD_TEST, 4, 2, 0, 2, allow_reuse=False)
     assert out["spec_pricing"][0] == 15  # catalog still says 15 s, but it is not used
     _, meas = _sums(out)
     # sourced: 2 s * (4 * 0.0504 + 8 * 0.0162) / 3600 = 0.000184 per call
@@ -125,7 +126,7 @@ def test_short_daytona_batch_no_longer_uses_catalog_minimum(tmp_path):
 
 
 def test_recorded_e2b_ephemeral_cost_has_no_catalog_invocation_fee(tmp_path):
-    out = _run(tmp_path, "e2b", TaskType.CI_BUILD_TEST, 4, 600, 0, 600)
+    out = _run(tmp_path, "e2b", TaskType.CI_BUILD_TEST, 4, 600, 0, 600, allow_reuse=False)
     assert all(t.invocation_mode == InvocationMode.EPHEMERAL_PER_CALL for t in out["tasks"])
     assert out["spec_pricing"][1] == pytest.approx(0.0015)  # catalog fee still present, unused
     est, meas = _sums(out)
@@ -163,17 +164,43 @@ def test_recorded_cost_includes_idle_priced_as_running_for_ephemeral(tmp_path):
 
 
 def test_recorded_batch_job_cost_includes_idle_like_ephemeral(tmp_path):
-    out = _run(tmp_path, "daytona", TaskType.UNTRUSTED_CODE_EVAL, 4, 600, 600, 600)
-    assert all(t.invocation_mode == InvocationMode.BATCH_JOB for t in out["tasks"])
-    est, meas = _sums(out)
-    assert est == pytest.approx(0.1104)  # active + idle, 1200 s per call
-    assert meas == pytest.approx(0.1104)
+    # Daytona supports batch_job; disable reuse so warm_pool cannot win the idle-cost tie.
+    with patch.dict(os.environ, REAL_KEYS):
+        r = _router(tmp_path, "batch_idle.db")
+        try:
+            spy = TimedSpy(r.registry.get_spec("daytona"), 600_000.0)
+            r.register_adapter("daytona", spy)
+            group = BatchTaskGroup(
+                group_id="g",
+                task_type=TaskType.CI_BUILD_TEST,
+                count=4,
+                avg_active_sec=600,
+                avg_idle_sec=600,
+                allow_sandbox_reuse=False,
+                allow_providers=["daytona"],
+                commands=["echo a"] * 4,
+            )
+            req = BatchRequest(groups=[group])
+            plan = r.plan_batch(req)
+            assert plan.shards[0].invocation_mode == InvocationMode.BATCH_JOB
+            res = r.execute_batch(req)
+            tasks = r.store.list_tasks(res.job_id, limit=10)
+            assert all(t.invocation_mode == InvocationMode.BATCH_JOB for t in tasks)
+            est = round(sum(t.estimated_cost_usd for t in tasks), 6)
+            meas = round(sum(t.measured_cost_usd or 0.0 for t in tasks), 6)
+            assert est == pytest.approx(0.4416)  # active + idle, 1200 s per call at 4 vCPU / 8 GiB
+            assert meas == pytest.approx(0.4416)
+        finally:
+            r.close()
 
 
 def test_recorded_warm_pool_cost_matches_plan_on_sourced_basis(tmp_path):
-    out = _run(tmp_path, "e2b", TaskType.CI_BUILD_TEST, 4, 600, 600, 600)
+    out = _run(tmp_path, "e2b", TaskType.CI_BUILD_TEST, 4, 600, 600, 600, allow_reuse=True)
+    # Idle is billed like ephemeral; warm ties ephemeral/batch on CPU-seconds and wins
+    # on fewer sandboxes. Planned and recorded cost include the 600 s idle.
     assert all(t.invocation_mode == InvocationMode.WARM_POOL_REUSE for t in out["tasks"])
     est, meas = _sums(out)
+    assert est == pytest.approx(0.4416)
     assert meas == pytest.approx(est, abs=2e-6)
 
 
@@ -187,6 +214,7 @@ def test_single_task_batch_path_records_sourced_cost(tmp_path):
             group = BatchTaskGroup(
                 group_id="g", task_type=TaskType.CI_BUILD_TEST, count=1, avg_active_sec=600,
                 allow_providers=["daytona"], commands=["echo a"],
+                allow_sandbox_reuse=False,
             )
             job = r.submit_job(BatchRequest(groups=[group]))
             claimed = r.store.claim_next_task(worker_id="w_single", allowed_providers=None)

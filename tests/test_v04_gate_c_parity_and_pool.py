@@ -163,13 +163,16 @@ class TestV04GateCParityAndPool(unittest.TestCase):
                 spy = TrackingBatchAndPauseAdapter(router.registry.get_spec("daytona"))
                 router.register_adapter("daytona", spy)
 
+                # UNTRUSTED_CODE_EVAL requires microVM; Daytona default class is container,
+                # so use CI_BUILD_TEST to exercise Daytona's real submit_batch path.
                 res_batch = router.execute_batch(
                     BatchRequest(
                         groups=[
                             BatchTaskGroup(
                                 group_id="daytona_batch",
-                                task_type=TaskType.UNTRUSTED_CODE_EVAL,
+                                task_type=TaskType.CI_BUILD_TEST,
                                 count=2,
+                                allow_sandbox_reuse=False,
                                 allow_providers=["daytona"],
                                 commands=["echo b1", "echo b2"],
                             )

@@ -496,9 +496,14 @@ class SessionManager:
         self._save_session(sess)
 
         spec = self._router.registry.get_spec(sess.provider_id)
-        exec_cost = spec.pricing.estimate_cost_usd(
-            sess.vcpu, sess.ram_gb, max(0.01, res.duration_ms / 1000.0), gpu=sess.gpu
+        from boxrouter.router import WorkloadAwareRouter
+        from boxrouter.models import SandboxRequest as _SourcedSandboxRequest
+        _dur = max(0.01, res.duration_ms / 1000.0)
+        _exec_req = _SourcedSandboxRequest(
+            vcpu=sess.vcpu, ram_gb=sess.ram_gb, gpu=sess.gpu, timeout_sec=max(10, int(_dur)),
         )
+        exec_cost, _ = WorkloadAwareRouter.compute_total_cost(spec, _exec_req, _dur)
+        exec_cost = round(float(exec_cost), 6)
         exec_rec = SessionExecutionRecord(
             execution_id=f"sexec_{uuid.uuid4().hex[:12]}",
             session_id=session_id,
@@ -898,12 +903,11 @@ class SessionManager:
                     est_cost = 0.0
                     try:
                         spec = self._router.registry.get_spec(sess.provider_id)
-                        est_cost = spec.pricing.estimate_cost_usd(
-                            vcpu=sess.vcpu,
-                            ram_gb=sess.ram_gb,
-                            duration_sec=req.timeout_sec,
-                            gpu=sess.gpu,
+                        from boxrouter.router import WorkloadAwareRouter
+                        est_cost, _ = WorkloadAwareRouter.compute_total_cost(
+                            spec, req, float(req.timeout_sec)
                         )
+                        est_cost = round(float(est_cost), 6)
                     except KeyError:
                         pass
                     gpu_hours = (req.timeout_sec / 3600.0) if sess.gpu else 0.0

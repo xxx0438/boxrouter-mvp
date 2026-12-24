@@ -149,8 +149,9 @@ class TestV06StatefulSessionsAndBatch(unittest.TestCase):
                         groups=[
                             BatchTaskGroup(
                                 group_id="agg_batch",
-                                task_type=TaskType.UNTRUSTED_CODE_EVAL,
+                                task_type=TaskType.CI_BUILD_TEST,
                                 count=6,
+                                allow_sandbox_reuse=False,
                                 allow_providers=["daytona"],
                                 commands=["cmd_0", "FAIL_ME_1", "cmd_2", "cmd_3", "cmd_4", "cmd_5"],
                             )

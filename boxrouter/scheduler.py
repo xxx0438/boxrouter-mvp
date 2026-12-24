@@ -102,11 +102,21 @@ class DurableScheduler:
             if existing is not None:
                 return existing
 
-        # Enforce persisted tenant policy on every task group BEFORE planning/enqueuing
+        # Enforce persisted tenant policy on every task group BEFORE planning/enqueuing.
+        # The policy probe keeps the caller's explicit min_isolation (or PROCESS) so
+        # tenant size / allow-list checks are not confused with the task-profile floor.
+        # Afterward, group.min_isolation is raised to at least the profile floor used by
+        # plan_batch — never weakened to PROCESS — so untrusted / high-isolation work
+        # cannot be queued on a provider planning would leave unallocated.
         from boxrouter.finops import BudgetExceededError, OverBudgetAction
+        from boxrouter.batch_optimizer import TASK_PROFILES
+        from boxrouter.models import ISOLATION_RANK
 
         enforced_request = request.model_copy(deep=True)
         for group in enforced_request.groups:
+            prof = TASK_PROFILES[group.task_type]
+            profile_min = group.min_isolation if group.min_isolation is not None else prof.min_isolation
+            probe_min = group.min_isolation if group.min_isolation is not None else IsolationLevel.PROCESS
             group_req = SandboxRequest(
                 task_type=group.task_type,
                 vcpu=group.vcpu or 1,
@@ -114,7 +124,7 @@ class DurableScheduler:
                 gpu=group.gpu,
                 image=group.image,
                 timeout_sec=max(10, group.avg_active_sec + group.avg_idle_sec),
-                min_isolation=group.min_isolation or IsolationLevel.PROCESS,
+                min_isolation=probe_min,
                 privacy_zone=group.privacy_zone,
                 workspace_id=group.workspace_id,
                 allow_providers=group.allow_providers,
@@ -122,7 +132,12 @@ class DurableScheduler:
             )
             pol_dec = self._router.policy.enforce(tenant_id=tenant_id, request=group_req)
             group.allow_providers = list(pol_dec.allowed_providers)
-            group.min_isolation = pol_dec.enforced_min_isolation
+            enforced = pol_dec.enforced_min_isolation
+            group.min_isolation = (
+                enforced
+                if ISOLATION_RANK[enforced] >= ISOLATION_RANK[profile_min]
+                else profile_min
+            )
 
         plan = self._router.plan_batch(enforced_request, allow_queued_overflow=True)
         if not plan.shards or sum(s.call_count for s in plan.shards) == 0:
@@ -263,9 +278,12 @@ class DurableScheduler:
                 dg_req = enforced_request.model_copy(deep=True)
                 policy_ok = True
                 for grp in dg_req.groups:
+                    prof = TASK_PROFILES[grp.task_type]
                     grp.vcpu = 1
                     grp.ram_gb = min(grp.ram_gb or 1.0, 0.5)
                     grp.gpu = None
+                    profile_min = grp.min_isolation if grp.min_isolation is not None else prof.min_isolation
+                    probe_min = grp.min_isolation if grp.min_isolation is not None else IsolationLevel.PROCESS
                     dg_group_req = SandboxRequest(
                         task_type=grp.task_type,
                         vcpu=grp.vcpu,
@@ -273,7 +291,7 @@ class DurableScheduler:
                         gpu=None,
                         image=grp.image,
                         timeout_sec=max(10, grp.avg_active_sec + grp.avg_idle_sec),
-                        min_isolation=grp.min_isolation or IsolationLevel.PROCESS,
+                        min_isolation=probe_min,
                         privacy_zone=grp.privacy_zone,
                         workspace_id=grp.workspace_id,
                         allow_providers=grp.allow_providers,
@@ -285,7 +303,12 @@ class DurableScheduler:
                         policy_ok = False
                         break
                     grp.allow_providers = list(dg_pol.allowed_providers)
-                    grp.min_isolation = dg_pol.enforced_min_isolation
+                    enforced = dg_pol.enforced_min_isolation
+                    grp.min_isolation = (
+                        enforced
+                        if ISOLATION_RANK[enforced] >= ISOLATION_RANK[profile_min]
+                        else profile_min
+                    )
                 if policy_ok:
                     dg_plan = self._router.plan_batch(dg_req, allow_queued_overflow=True)
                     if dg_plan.shards and dg_plan.unallocated_calls == 0:
@@ -889,6 +912,24 @@ class DurableScheduler:
                     pass
                 raise
 
+    def _warm_pool_packing(self, task: TaskRecord) -> tuple[int, int]:
+        """Shard call_count and calls_per_reused_sandbox from the job plan.
+
+        Recovers the packing the planner used so recorded warm-pool cost matches
+        estimated cost when runtime equals planned active time.
+        """
+        import math
+
+        job = self._router.store.get_job(task.job_id)
+        if job is not None and job.plan is not None:
+            for sh in job.plan.shards:
+                if sh.shard_id == task.shard_id:
+                    n = max(1, int(sh.call_count))
+                    boxes = max(1, int(sh.sandboxes_needed))
+                    pack = max(1, int(math.ceil(n / boxes)))
+                    return n, pack
+        return 1, 10
+
     def _recorded_cost(self, spec: Any, task: TaskRecord, runtime_sec: float, mode: InvocationMode) -> float:
         """Executed-task cost on the planner's sourced billing basis."""
         if mode not in (
@@ -898,6 +939,9 @@ class DurableScheduler:
             InvocationMode.PAUSE_RESUME_SESSION,
         ):
             mode = InvocationMode.EPHEMERAL_PER_CALL
+        shard_n, pack = (1, 10)
+        if mode == InvocationMode.WARM_POOL_REUSE:
+            shard_n, pack = self._warm_pool_packing(task)
         return self._router.batch_optimizer.recorded_execution_cost_usd(
             spec,
             vcpu=task.vcpu,
@@ -906,6 +950,8 @@ class DurableScheduler:
             runtime_sec=runtime_sec,
             mode=mode,
             idle_sec=task.avg_idle_sec,
+            calls_per_reused_sandbox=pack,
+            shard_call_count=shard_n,
         )
 
     def _requeue_interrupted_task(self, task_id: str, exc: BaseException) -> None:

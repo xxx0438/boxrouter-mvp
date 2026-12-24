@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import subprocess
 import sys
 import textwrap
@@ -10,6 +12,7 @@ import pytest
 from boxrouter.client import BoxRouter
 from boxrouter.finops import BudgetExceededError, OverBudgetAction
 from boxrouter.models import (
+    IsolationLevel,
     BatchRequest,
     BatchTaskGroup,
     SandboxRequest,
@@ -170,6 +173,8 @@ def test_t2_interrupted_batch_tasks_are_requeued(tmp_path: Path) -> None:
     try:
         req = _batch_req(3, ["modal"])
         req.groups[0].task_type = TaskType.HEAVY_GPU_INFERENCE
+        req.groups[0].allow_sandbox_reuse = False
+        req.groups[0].min_isolation = IsolationLevel.PROCESS
         job = router.submit_job(req, tenant_id="t2b")
         tasks = router.store.claim_batch_shard_tasks(worker_id="w", max_batch_size=16, job_id=job.job_id)
         assert len(tasks) == 3

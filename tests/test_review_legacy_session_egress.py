@@ -174,15 +174,23 @@ def test_upgrade_legacy_paused_untrusted_session_with_finops_evidence_refuses_re
             r.close()
 
 
-def test_upgrade_legacy_bare_flag_session_without_evidence_is_not_refused(tmp_path):
-    """Bare untrusted_code=True is recorded as interactive_agent: no reliable evidence."""
+def test_upgrade_legacy_bare_flag_session_refused_via_route_decision_evidence(tmp_path):
+    """Bare untrusted_code=True leaves untrusted_code_policy_rejected in route_decision_json."""
     db, info = _make_old_db(tmp_path, crash=False)
     with patch.dict(os.environ, REAL_KEYS):
         r, _ = _open_current(tmp_path, db)
         try:
             _mode(r, EgressMode.DENY_ALL)
             legacy = r.sessions.get_session(info["bare_paused"], tenant_id="default")
-            assert r.classify_session_untrusted(legacy) is False
+            assert legacy.untrusted_code is None and legacy.task_type is None
+            assert r.classify_session_untrusted(legacy) is True
+            with pytest.raises(PolicyViolationError):
+                r.sessions.resume_session(info["bare_paused"], tenant_id="default")
+            assert r.sessions.get_session(info["bare_paused"], tenant_id="default").state == SessionState.PAUSED
+            # Trusted interactive legacy session still resumes.
+            assert r.sessions.resume_session(info["interactive_paused"], tenant_id="default").state == SessionState.ACTIVE
+            # Switching back to unrestricted lets the legacy bare-flag session resume.
+            _mode(r, EgressMode.UNRESTRICTED)
             assert r.sessions.resume_session(info["bare_paused"], tenant_id="default").state == SessionState.ACTIVE
         finally:
             r.close()

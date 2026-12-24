@@ -32,6 +32,8 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "min_isolation": {"type": "string", "default": "process"},
                 "privacy_zone": {"type": "string", "default": "public_cloud"},
                 "required_capabilities": {"type": "array", "items": {"type": "string"}},
+                "task_type": {"type": "string"},
+                "untrusted_code": {"type": "boolean", "default": False},
             },
         },
     },
@@ -231,6 +233,7 @@ class BoxRouterMCPServer:
             return self.router.registry.snapshot_status()
 
         if name == "explain_route":
+            raw_task_type = args.get("task_type")
             req = SandboxRequest(
                 workload=WorkloadProfile(args.get("workload", "interactive_agent")),
                 vcpu=int(args.get("vcpu", 2)),
@@ -239,6 +242,8 @@ class BoxRouterMCPServer:
                 min_isolation=IsolationLevel(args.get("min_isolation", "process")),
                 privacy_zone=PrivacyZone(args.get("privacy_zone", "public_cloud")),
                 required_capabilities=list(args.get("required_capabilities", [])),
+                task_type=TaskType(raw_task_type) if raw_task_type else None,
+                untrusted_code=bool(args.get("untrusted_code", False)),
             )
             return self.router.explain_route(req, tenant_id=tenant_id).model_dump(mode="json")
 

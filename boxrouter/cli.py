@@ -81,6 +81,8 @@ def run(
 @click.option("--min-isolation", type=click.Choice([i.value for i in IsolationLevel]), default="process")
 @click.option("--privacy", type=click.Choice([p.value for p in PrivacyZone]), default="public_cloud")
 @click.option("--cap", "caps", multiple=True, help="Required capability (e.g. pause_resume, snapshot).")
+@click.option("--task-type", type=click.Choice([t.value for t in TaskType]), default=None, help="Optional task type (e.g. untrusted_code_eval).")
+@click.option("--untrusted-code", is_flag=True, default=False, help="Treat workload as untrusted code.")
 @click.option("--tenant-id", default="default", help="Tenant ID for policy (including egress) evaluation.")
 def route(
     workload: str,
@@ -90,6 +92,8 @@ def route(
     min_isolation: str,
     privacy: str,
     caps: tuple[str, ...],
+    task_type: str | None,
+    untrusted_code: bool,
     tenant_id: str,
 ) -> None:
     """Dry-run single-sandbox routing decision and print candidate score breakdown."""
@@ -104,6 +108,8 @@ def route(
             min_isolation=IsolationLevel(min_isolation),
             privacy_zone=PrivacyZone(privacy),
             required_capabilities=list(caps),
+            task_type=TaskType(task_type) if task_type else None,
+            untrusted_code=untrusted_code,
         )
         decision = router.explain_route(req, tenant_id=tenant_id)
         click.echo(json.dumps(decision.model_dump(mode="json"), indent=2))

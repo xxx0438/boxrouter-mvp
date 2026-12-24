@@ -839,6 +839,59 @@ class BoxRouter:
                 out.append(str(row[0]))
         return out
 
+    @staticmethod
+    def _route_decision_has_untrusted_evidence(rec: Optional[SandboxRecord]) -> bool:
+        """True if the persisted RouteDecision proves the sandbox was routed with untrusted_code=True.
+
+        WorkloadAwareRouter._evaluate_candidate appends 'untrusted_code_policy_rejected'
+        only when request.untrusted_code is True (for providers that cannot run untrusted
+        code, such as local_process and docker_local). Trusted requests never emit this
+        reason, so it reliably distinguishes legacy bare-flag untrusted_code=True rows.
+        """
+        if rec is None or rec.route_decision is None:
+            return False
+        rd = rec.route_decision
+        for reasons in (getattr(rd, "excluded", None) or {}).values():
+            if "untrusted_code_policy_rejected" in (reasons or []):
+                return True
+        for cand in getattr(rd, "candidates", None) or []:
+            if "untrusted_code_policy_rejected" in (getattr(cand, "rejection_reasons", None) or []):
+                return True
+        return False
+
+    def _session_audit_sandbox_ids(self, session_id: Optional[str]) -> List[str]:
+        """Recover original sandbox_id(s) for a session from audit_events.
+
+        When a legacy session was paused via snapshot_rebuild, agent_sessions.sandbox_id
+        was cleared to None; session_created audit events still link session_id to its
+        original sandbox_id.
+        """
+        if not session_id:
+            return []
+        import json as _json
+
+        try:
+            with self.store._lock:
+                rows = self.store._conn.execute(
+                    "SELECT sandbox_id, details_json FROM audit_events "
+                    "WHERE action = 'session_created' AND sandbox_id IS NOT NULL "
+                    "AND details_json LIKE ?",
+                    (f"%{session_id}%",),
+                ).fetchall()
+        except Exception:
+            return []
+        out: List[str] = []
+        for row in rows:
+            try:
+                details = _json.loads(row["details_json"] or "{}")
+            except Exception:
+                continue
+            if isinstance(details, dict) and details.get("session_id") == session_id:
+                sid = row["sandbox_id"]
+                if sid and sid not in out:
+                    out.append(str(sid))
+        return out
+
     def _session_rows_for_sandbox(self, sandbox_id: str) -> List[Dict[str, Any]]:
         """Sessions that use this sandbox (current, or a snapshot-rebuild target)."""
         try:
@@ -863,12 +916,12 @@ class BoxRouter:
         Evidence, in order:
         - sandbox metadata written at spawn (ff080d5 and later);
         - the owning session's persisted task_type / untrusted_code (ff080d5 and later);
+        - the sandbox's persisted route_decision ('untrusted_code_policy_rejected' in
+          excluded / candidate rejection_reasons, emitted only when untrusted_code=True,
+          covering legacy bare-flag untrusted_code=True rows);
         - finops_cost_records.task_type recorded against the sandbox id at spawn
-          (available for sandboxes created before ff080d5). task_type
-          untrusted_code_eval is reliable evidence of untrusted code. A bare
-          untrusted_code=True without a task type is recorded as
-          interactive_agent, the same as trusted interactive work, so it is not
-          treated as evidence.
+          (available for sandboxes created before ff080d5; untrusted_code_eval is
+          reliable evidence).
         Without evidence the sandbox is not classified as untrusted.
         """
         meta = rec.metadata or {}
@@ -884,6 +937,8 @@ class BoxRouter:
                 # Session created on ff080d5+ and recorded as trusted.
                 return False
             sbx_ids.extend([srow.get("sandbox_id"), srow.get("resume_sandbox_id")])
+        if self._route_decision_has_untrusted_evidence(rec):
+            return True
         return "untrusted_code_eval" in self._finops_task_types_for_sandboxes(sbx_ids)
 
     def classify_session_untrusted(self, sess: Any) -> bool:
@@ -894,15 +949,38 @@ class BoxRouter:
             from boxrouter.models import TaskType
 
             return sess.task_type == TaskType.UNTRUSTED_CODE_EVAL
-        sbx_ids: List[Optional[str]] = [sess.sandbox_id]
-        if sess.sandbox_id:
-            rec = self.store.get_sandbox(sess.sandbox_id)
-            if rec is not None:
-                meta = rec.metadata or {}
-                if "boxrouter_untrusted_code" in meta or "boxrouter_task_type" in meta:
-                    return bool(meta.get("boxrouter_untrusted_code")) or meta.get("boxrouter_task_type") == "untrusted_code_eval"
+        sbx_ids: List[Optional[str]] = []
+        for cand_id in [sess.sandbox_id] + self._session_audit_sandbox_ids(getattr(sess, "session_id", None)):
+            if cand_id and cand_id not in sbx_ids:
+                sbx_ids.append(cand_id)
+        if getattr(sess, "session_id", None):
+            try:
+                with self.store._lock:
+                    cols = self.store._conn.columns("agent_sessions")
+                    if "resume_sandbox_id" in cols:
+                        row = self.store._conn.execute(
+                            "SELECT resume_sandbox_id FROM agent_sessions WHERE session_id = ?",
+                            (sess.session_id,),
+                        ).fetchone()
+                        if row and row["resume_sandbox_id"] and row["resume_sandbox_id"] not in sbx_ids:
+                            sbx_ids.append(row["resume_sandbox_id"])
+            except Exception:
+                pass
         for srow in self._session_rows_for_sandbox(sess.sandbox_id) if sess.sandbox_id else []:
-            sbx_ids.append(srow.get("resume_sandbox_id"))
+            rsid = srow.get("resume_sandbox_id")
+            if rsid and rsid not in sbx_ids:
+                sbx_ids.append(rsid)
+        for sid in sbx_ids:
+            if not sid:
+                continue
+            rec = self.store.get_sandbox(sid)
+            if rec is None:
+                continue
+            meta = rec.metadata or {}
+            if "boxrouter_untrusted_code" in meta or "boxrouter_task_type" in meta:
+                return bool(meta.get("boxrouter_untrusted_code")) or meta.get("boxrouter_task_type") == "untrusted_code_eval"
+            if self._route_decision_has_untrusted_evidence(rec):
+                return True
         return "untrusted_code_eval" in self._finops_task_types_for_sandboxes(sbx_ids)
 
     def _egress_refusal_reason(self, tenant_id: str, provider_id: str, pol: Any) -> bool:

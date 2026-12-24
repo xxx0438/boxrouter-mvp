@@ -241,6 +241,9 @@ class PolicyEngine:
         request: SandboxRequest,
         egress_override: Optional[EgressPolicy] = None,
     ) -> PolicyDecision:
+        from boxrouter.batch_optimizer import apply_untrusted_task_type_security
+
+        request = apply_untrusted_task_type_security(request)
         rule = self.get_tenant_policy(tenant_id)
         denials: List[str] = []
 

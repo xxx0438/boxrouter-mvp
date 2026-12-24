@@ -97,12 +97,7 @@ def check_migrations(router: "BoxRouter") -> Dict[str, Any]:
         "tenant_policies",
     ]
     with router.store._lock:
-        existing = {
-            r[0]
-            for r in router.store._conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
+        existing = set(router.store._conn.list_tables())
     missing = [t for t in required_tables if t not in existing]
     return {
         "ok": len(missing) == 0,

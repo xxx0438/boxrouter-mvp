@@ -20,7 +20,7 @@ from boxrouter.adapters.base import AdapterError
 from boxrouter.client import BoxRouter, NoEligibleProviderError
 from boxrouter.models import BatchRequest, SandboxRequest, SandboxState, TaskStatus
 from boxrouter.policy import EgressPolicy, PolicyViolationError, TenantPolicyRule, evaluate_egress
-from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore, redact_text
+from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore, open_api_key_store, redact_text
 from boxrouter.vault import is_production_env
 
 
@@ -164,6 +164,7 @@ def create_app(
     router: Optional[BoxRouter] = None,
     db_path: Optional[str] = None,
     allow_simulated_cloud: Optional[bool] = None,
+    database_url: Optional[str] = None,
     api_keys: Optional[Dict[str, str]] = None,
     key_manager: Optional[APIKeyManager] = None,
     run_mode: Optional[str] = None,  # "all-in-one" | "api"
@@ -187,18 +188,20 @@ def create_app(
             allow_simulated_cloud=resolved_sim,
             enable_ttl_reaper=False,
             start_background_workers=False,
+            database_url=database_url,
         )
 
     resolved_keys = api_keys if api_keys is not None else _parse_api_keys_env()
-    key_store: Optional[SQLiteAPIKeyStore] = None
+    key_store: Optional[Any] = None
     try:
         if key_manager is None:
             km = APIKeyManager()
-            # Persist admin-created keys in the control-plane SQLite file so they survive
-            # restarts. An in-memory database cannot survive a restart, so skip it there.
+            # Persist admin-created keys alongside the control-plane DB (PostgreSQL or file-backed SQLite),
+            # so keys survive restarts and are shared across API and MCP processes.
+            store_db_url = getattr(router.store, "database_url", None)
             store_path = getattr(router.store, "db_path", ":memory:")
-            if store_path and store_path != ":memory:":
-                key_store = SQLiteAPIKeyStore(store_path)
+            key_store = open_api_key_store(db_path=store_path, database_url=store_db_url)
+            if key_store is not None:
                 km.attach_store(key_store)
             km.add_env_keys(resolved_keys)
             if is_production_env() and not km.has_usable_keys():

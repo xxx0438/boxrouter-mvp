@@ -421,3 +421,135 @@ class SQLiteAPIKeyStore:
 
     def __exit__(self, *exc: Any) -> None:
         self.close()
+
+
+class PostgresAPIKeyStore:
+    """PostgreSQL persistence for APIKeyManager matching SQLiteAPIKeyStore schema."""
+
+    def __init__(self, dsn: str, conn: Optional[Any] = None) -> None:
+        from boxrouter.storage.db import PostgresDatabase
+
+        self.dsn = dsn
+        self._lock = threading.RLock()
+        self._conn = PostgresDatabase(dsn, conn=conn)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    key_id TEXT PRIMARY KEY,
+                    key_hash TEXT NOT NULL UNIQUE,
+                    tenant_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    scopes TEXT NOT NULL,
+                    enabled INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT,
+                    last_used_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys(tenant_id);
+                """
+            )
+
+    @staticmethod
+    def _dt(value: Optional[str]) -> Optional[datetime]:
+        if not value:
+            return None
+        dt = datetime.fromisoformat(value)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    def load_all(self) -> List[APIKeyRecord]:
+        import json
+
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM api_keys").fetchall()
+        out: List[APIKeyRecord] = []
+        for r in rows:
+            out.append(
+                APIKeyRecord(
+                    key_id=r["key_id"],
+                    key_hash=r["key_hash"],
+                    tenant_id=r["tenant_id"],
+                    role=r["role"],
+                    scopes=json.loads(r["scopes"]),
+                    enabled=bool(r["enabled"]),
+                    created_at=self._dt(r["created_at"]),
+                    expires_at=self._dt(r["expires_at"]),
+                    last_used_at=self._dt(r["last_used_at"]),
+                )
+            )
+        return out
+
+    def save(self, rec: APIKeyRecord) -> None:
+        import json
+
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT key_id FROM api_keys WHERE key_hash = ?", (rec.key_hash,)
+            ).fetchone()
+            if existing is not None and existing["key_id"] != rec.key_id:
+                self._conn.execute(
+                    """
+                    UPDATE api_keys SET tenant_id = ?, role = ?, scopes = ?, enabled = ?,
+                        expires_at = ?, last_used_at = ?
+                    WHERE key_hash = ?
+                    """,
+                    (
+                        rec.tenant_id,
+                        rec.role,
+                        json.dumps(list(rec.scopes)),
+                        1 if rec.enabled else 0,
+                        rec.expires_at.isoformat() if rec.expires_at else None,
+                        rec.last_used_at.isoformat() if rec.last_used_at else None,
+                        rec.key_hash,
+                    ),
+                )
+                return
+            self._conn.execute(
+                """
+                INSERT INTO api_keys (key_id, key_hash, tenant_id, role, scopes, enabled, created_at, expires_at, last_used_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(key_id) DO UPDATE SET
+                    key_hash=excluded.key_hash, tenant_id=excluded.tenant_id, role=excluded.role,
+                    scopes=excluded.scopes, enabled=excluded.enabled, expires_at=excluded.expires_at,
+                    last_used_at=excluded.last_used_at
+                """,
+                (
+                    rec.key_id,
+                    rec.key_hash,
+                    rec.tenant_id,
+                    rec.role,
+                    json.dumps(list(rec.scopes)),
+                    1 if rec.enabled else 0,
+                    rec.created_at.isoformat(),
+                    rec.expires_at.isoformat() if rec.expires_at else None,
+                    rec.last_used_at.isoformat() if rec.last_used_at else None,
+                ),
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self) -> "PostgresAPIKeyStore":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+
+def open_api_key_store(
+    db_path: Optional[str] = None,
+    database_url: Optional[str] = None,
+) -> Optional[Any]:
+    """Open PostgresAPIKeyStore when PostgreSQL is configured, else SQLiteAPIKeyStore for file DBs."""
+    from boxrouter.storage.db import resolve_database_url
+
+    pg_url = resolve_database_url(database_url)
+    if pg_url is not None:
+        return PostgresAPIKeyStore(pg_url)
+    if db_path and db_path != ":memory:":
+        return SQLiteAPIKeyStore(db_path)
+    return None

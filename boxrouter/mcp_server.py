@@ -6,7 +6,7 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from boxrouter.client import BoxRouter
-from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore
+from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore, open_api_key_store
 from boxrouter.models import (
     BatchRequest,
     BatchTaskGroup,
@@ -306,12 +306,8 @@ def persisted_key_db_path() -> Optional[str]:
 
 def build_mcp_key_manager(api_keys: Dict[str, str]):
     km = APIKeyManager()
-    store = None
-    path = persisted_key_db_path()
-    if path:
-        # Open (and create) the key store even if the file does not exist yet, so keys
-        # created later by the API process are picked up without restarting MCP.
-        store = SQLiteAPIKeyStore(path)
+    store = open_api_key_store(db_path=persisted_key_db_path())
+    if store is not None:
         km.attach_store(store)
     km.add_env_keys(api_keys)
     return km, store

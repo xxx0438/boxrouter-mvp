@@ -196,7 +196,7 @@ class SessionManager:
                 )
                 """
             )
-            sess_cols = {r[1] for r in conn.execute("PRAGMA table_info(agent_sessions)").fetchall()}
+            sess_cols = conn.columns("agent_sessions")
             for col, ddl in (
                 ("project_id", "TEXT NOT NULL DEFAULT 'default'"),
                 ("agent_id", "TEXT NOT NULL DEFAULT 'default'"),
@@ -382,12 +382,32 @@ class SessionManager:
         with self._router.store._lock:
             self._router.store._conn.execute(
                 """
-                INSERT OR REPLACE INTO agent_sessions (
+                INSERT INTO agent_sessions (
                     session_id, tenant_id, project_id, agent_id, workspace_id, provider_id, sandbox_id,
                     state, pause_strategy, vcpu, ram_gb, gpu, image, template_version,
                     max_idle_sec, max_duration_sec, last_snapshot_id,
                     created_at, last_activity_at, closed_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    tenant_id = excluded.tenant_id,
+                    project_id = excluded.project_id,
+                    agent_id = excluded.agent_id,
+                    workspace_id = excluded.workspace_id,
+                    provider_id = excluded.provider_id,
+                    sandbox_id = excluded.sandbox_id,
+                    state = excluded.state,
+                    pause_strategy = excluded.pause_strategy,
+                    vcpu = excluded.vcpu,
+                    ram_gb = excluded.ram_gb,
+                    gpu = excluded.gpu,
+                    image = excluded.image,
+                    template_version = excluded.template_version,
+                    max_idle_sec = excluded.max_idle_sec,
+                    max_duration_sec = excluded.max_duration_sec,
+                    last_snapshot_id = excluded.last_snapshot_id,
+                    created_at = excluded.created_at,
+                    last_activity_at = excluded.last_activity_at,
+                    closed_at = excluded.closed_at
                 """,
                 (
                     s.session_id,
@@ -799,7 +819,7 @@ class SessionManager:
         not_paused_state: Optional[str] = None
         with self._router.store._lock:
             conn = self._router.store._conn
-            conn.execute("BEGIN IMMEDIATE")
+            conn.begin_write("boxrouter:sessions")
             try:
                 prev = conn.execute(
                     "SELECT resume_token FROM agent_sessions WHERE session_id = ? AND tenant_id = ? AND state = ?",
@@ -833,10 +853,10 @@ class SessionManager:
                         (session_id, tenant_id),
                     ).fetchone()
                     not_paused_state = str(row["state"]) if row else "unknown"
-                conn.execute("COMMIT")
+                conn.commit()
             except BaseException:
                 try:
-                    conn.execute("ROLLBACK")
+                    conn.rollback()
                 except Exception:
                     pass
                 raise
@@ -851,6 +871,7 @@ class SessionManager:
         sess_agent_id = sess.agent_id
 
         rebuilt_sandbox_id: Optional[str] = None
+        planned_sbx_for_cleanup: Optional[str] = None
         try:
             with tag_resume_costs(resume_token):
                 if sess.pause_strategy == PauseStrategy.NATIVE_PAUSE and sess.sandbox_id:
@@ -960,6 +981,7 @@ class SessionManager:
                     # crash inside spawn() (after the sandbox row is saved, before its cost
                     # record) still lets recovery find and terminate the orphan.
                     planned_sbx = f"sbx_{uuid.uuid4().hex[:12]}"
+                    planned_sbx_for_cleanup = planned_sbx
                     with self._router.store._lock:
                         cur = self._router.store._conn.execute(
                             """
@@ -1142,9 +1164,23 @@ class SessionManager:
                 except Exception:
                     pass
                 rebuilt_sandbox_id = None
-            # BaseException (e.g. KeyboardInterrupt) between adapter.spawn and save_sandbox
-            # leaves no sandbox row. Clean the provider-side marker before the update below
-            # clears resume_sandbox_id, which is the only link recovery could follow later.
+            elif planned_sbx_for_cleanup:
+                # Leftover 1: if spawn() saved the rebuilt sandbox row before failing
+                # (e.g. error in record_execution_cost / log_event), ensure the recorded
+                # sandbox is terminated rather than orphaned.
+                try:
+                    existing_sbx = self._router.store.get_sandbox(planned_sbx_for_cleanup)
+                    if existing_sbx is not None and existing_sbx.state.value != "terminated":
+                        self._router.terminate(planned_sbx_for_cleanup, reason="session_resume_failed")
+                except Exception:
+                    pass
+            # Clean any unrecorded provider-side spawn marker for this attempt.
+            # Using our attempt-unique planned_sbx_for_cleanup also covers the case where
+            # close_session() transitioned the session to CLOSED during the spawn window
+            # and client-side cleanup was skipped (Leftover 2).
+            marker_targets: List[str] = []
+            if planned_sbx_for_cleanup:
+                marker_targets.append(planned_sbx_for_cleanup)
             try:
                 with self._router.store._lock:
                     prow = self._router.store._conn.execute(
@@ -1163,9 +1199,16 @@ class SessionManager:
                         ),
                     ).fetchone()
                 if prow is not None and prow["resume_sandbox_id"]:
-                    self._router.discard_unrecorded_spawn_marker(str(prow["resume_sandbox_id"]))
+                    pid_str = str(prow["resume_sandbox_id"])
+                    if pid_str not in marker_targets:
+                        marker_targets.append(pid_str)
             except Exception:
                 pass
+            for target_sbx in marker_targets:
+                try:
+                    self._router.discard_unrecorded_spawn_marker(target_sbx)
+                except Exception:
+                    pass
             with self._router.store._lock:
                 # Failed attempt: back to paused ONLY if our resume claim still owns the row
                 # (never overwrite CLOSED). Keep resume_token only if this attempt was already
@@ -1326,6 +1369,10 @@ class SessionManager:
         for sbx_id in sbxs_to_terminate:
             try:
                 self._router.terminate(sbx_id, reason="session_closed")
+            except Exception:
+                pass
+            try:
+                self._router.discard_unrecorded_spawn_marker(sbx_id)
             except Exception:
                 pass
         sess.sandbox_id = None

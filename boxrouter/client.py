@@ -120,19 +120,10 @@ class BoxRouter:
         num_workers: int = 8,
         start_background_workers: bool = False,
         owner_id: Optional[str] = None,
+        database_url: Optional[str] = None,
     ) -> None:
         self.owner_id = owner_id or f"node_{uuid.uuid4().hex[:8]}"
-        database_url = os.environ.get("BOXROUTER_DATABASE_URL", "").strip()
-        if database_url:
-            # Fail loudly instead of silently persisting to SQLite while the operator
-            # believes PostgreSQL is in use. The PostgreSQL coordination store is not
-            # wired into the runtime control plane.
-            raise RuntimeError(
-                "BOXROUTER_DATABASE_URL is set, but this runtime persists control-plane state "
-                "in SQLite only (BOXROUTER_DB_PATH). Unset BOXROUTER_DATABASE_URL, or use the "
-                "PostgreSQL coordination store directly via boxrouter.storage.PostgresCoordinationStore."
-            )
-        self.store = GovernanceStore(db_path=db_path)
+        self.store = GovernanceStore(db_path=db_path, database_url=database_url)
         try:
             self.allow_simulated_cloud = allow_simulated_cloud
             self.registry = ProviderRegistry(
@@ -478,6 +469,7 @@ class BoxRouter:
             t0 = time.perf_counter()
             raw_secrets: List[str] = []
             lease_bound = False
+            saved_sandbox_id: Optional[str] = None
             spawn_marker = None
             planned_for_marker = None
             try:
@@ -488,12 +480,14 @@ class BoxRouter:
                     )
                     spawn_req = req.model_copy(deep=True)
                     spawn_req.env_vars = {**req.env_vars, **resolved_env}
-                # Remaining spawn window: for a session-resume rebuild on a local-directory
-                # backed provider, persist a provider-side marker (the directory name the
-                # local adapter will use) BEFORE adapter.spawn, so a crash before
-                # save_sandbox still leaves something recovery can find.
-                planned_for_marker = planned_resume_sandbox_id()
-                spawn_marker = self._prepare_resume_spawn_marker(pid, adapter)
+                # Pre-allocate the control-plane sandbox id and persist a provider-side marker
+                # BEFORE adapter.spawn for local-directory backed providers (covering ordinary
+                # spawn, warm-pool creation, and session-resume rebuilds).
+                resume_planned = planned_resume_sandbox_id()
+                planned_for_marker = resume_planned or f"sbx_{uuid.uuid4().hex[:12]}"
+                spawn_marker = self._prepare_spawn_marker(
+                    pid, adapter, planned_for_marker, resume=(resume_planned is not None)
+                )
                 with bind_spawn_marker(spawn_marker):
                     native_id = adapter.spawn(spawn_req)
                 cold_start_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -508,10 +502,7 @@ class BoxRouter:
                 )
 
                 now = datetime.now(timezone.utc)
-                # N-1: a session resume pre-allocates the rebuilt sandbox id (persisted on the
-                # session row before spawn), so recovery can find it even if we die before
-                # the cost record is written.
-                sandbox_id = planned_resume_sandbox_id() or f"sbx_{uuid.uuid4().hex[:12]}"
+                sandbox_id = planned_for_marker
                 if raw_secrets:
                     with self._lock:
                         self._sandbox_secrets[sandbox_id] = list(raw_secrets)
@@ -544,6 +535,7 @@ class BoxRouter:
                     metadata=req.metadata,
                 )
                 self.store.save_sandbox(record)
+                saved_sandbox_id = sandbox_id
                 if spawn_marker:
                     # The sandbox row now carries the provider id; the intent is no longer needed.
                     try:
@@ -591,9 +583,16 @@ class BoxRouter:
                 )
                 return SandboxSession(self, record)
             except Exception as exc:
-                if spawn_marker and planned_for_marker:
-                    # adapter.spawn (or a later step) failed in this process: remove the marker
-                    # directory if no sandbox row was recorded for it.
+                if saved_sandbox_id:
+                    # Leftover 1: an exception after save_sandbox committed (e.g. in
+                    # record_execution_cost or log_event) must not leave an orphaned sandbox.
+                    try:
+                        self.terminate(saved_sandbox_id, reason="spawn_post_save_failed")
+                    except Exception:
+                        pass
+                elif spawn_marker and planned_for_marker:
+                    # adapter.spawn (or a later step before save_sandbox) failed in this process:
+                    # remove the marker directory if no sandbox row was recorded for it.
                     self.discard_unrecorded_spawn_marker(planned_for_marker)
                 non_budget_failures += 1
                 self._release_attempt_reservation(budget_res_id, task_res_id)
@@ -622,11 +621,16 @@ class BoxRouter:
                     extra_secrets=raw_secrets,
                 )
             except BaseException:
-                if spawn_marker and planned_for_marker:
+                if saved_sandbox_id:
+                    # Leftover 1: BaseException after save_sandbox committed must also clean up
+                    # the recorded sandbox so it does not become an orphan.
+                    try:
+                        self.terminate(saved_sandbox_id, reason="spawn_post_save_failed")
+                    except Exception:
+                        pass
+                elif spawn_marker and planned_for_marker:
                     # KeyboardInterrupt/SystemExit after adapter.spawn returned and before
-                    # save_sandbox: the Exception handler above is not entered, and the resume
-                    # failure path then clears resume_sandbox_id, so abandoned-resume recovery
-                    # could never find the marker. Remove the unrecorded marker now.
+                    # save_sandbox: remove the unrecorded marker now.
                     try:
                         self.discard_unrecorded_spawn_marker(planned_for_marker)
                     except Exception:
@@ -819,25 +823,38 @@ class BoxRouter:
         )
         return snap_id
 
-    def _prepare_resume_spawn_marker(self, provider_id: str, adapter: Any) -> Optional[str]:
-        planned = planned_resume_sandbox_id()
-        marker = marker_for_planned_sandbox(planned)
+    def _prepare_spawn_marker(
+        self,
+        provider_id: str,
+        adapter: Any,
+        planned_sandbox_id: Optional[str],
+        *,
+        resume: bool = True,
+    ) -> Optional[str]:
+        marker = marker_for_planned_sandbox(planned_sandbox_id, resume=resume)
         if not marker or self._local_marker_adapter(adapter) is None:
             return None
         try:
             with self.store._lock:
                 self.store._conn.execute(
                     """
-                    INSERT OR REPLACE INTO spawn_provider_intents
+                    INSERT INTO spawn_provider_intents
                         (planned_sandbox_id, provider_id, provider_marker, created_at)
                     VALUES (?, ?, ?, ?)
+                    ON CONFLICT(planned_sandbox_id) DO UPDATE SET
+                        provider_id = excluded.provider_id,
+                        provider_marker = excluded.provider_marker,
+                        created_at = excluded.created_at
                     """,
-                    (planned, provider_id, marker, datetime.now(timezone.utc).isoformat()),
+                    (planned_sandbox_id, provider_id, marker, datetime.now(timezone.utc).isoformat()),
                 )
         except Exception:
             # Without a persisted marker the behaviour is the previous one (known window).
             return None
         return marker
+
+    def _prepare_resume_spawn_marker(self, provider_id: str, adapter: Any) -> Optional[str]:
+        return self._prepare_spawn_marker(provider_id, adapter, planned_resume_sandbox_id())
 
     @staticmethod
     def _local_marker_adapter(adapter: Any) -> Optional[Any]:
@@ -890,6 +907,20 @@ class BoxRouter:
             return removed
         except Exception:
             return False
+
+    def recover_unrecorded_spawn_intents(self, stale_after_sec: float = 60.0) -> int:
+        """Clean stale unrecorded spawn markers (e.g. after a hard crash during ordinary/pool spawn)."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max(0.0, stale_after_sec))).isoformat()
+        with self.store._lock:
+            rows = self.store._conn.execute(
+                "SELECT planned_sandbox_id FROM spawn_provider_intents WHERE created_at <= ?",
+                (cutoff,),
+            ).fetchall()
+        cleaned = 0
+        for row in rows:
+            if self.discard_unrecorded_spawn_marker(str(row["planned_sandbox_id"])):
+                cleaned += 1
+        return cleaned
 
     def terminate(self, sandbox_id: str, reason: str = "client_terminated") -> SandboxRecord:
         with self._lock:

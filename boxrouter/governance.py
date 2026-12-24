@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-import sqlite3
+from boxrouter.storage.db import Database, PostgresDatabase, open_database, resolve_database_url
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -53,35 +53,25 @@ class GovernanceStore:
         "trg_audit_events_no_replace",
     )
 
-    def __init__(self, db_path: str = ":memory:") -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: str = ":memory:", database_url: Optional[str] = None) -> None:
         self._lock = threading.RLock()
         self._audit_triggers_missing_on_open: List[str] = []
-        if db_path != ":memory:":
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=15.0, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
+        self.database_url: Optional[str] = resolve_database_url(database_url)
+        self._conn: Database = open_database(db_path=db_path, database_url=self.database_url)
+        self.backend: str = self._conn.dialect
+        self.db_path: str = db_path if self.backend == "sqlite" else ""
         self._init_schema()
+
+    @property
+    def db(self) -> Database:
+        return self._conn
 
     def _init_schema(self) -> None:
         with self._lock:
-            if self.db_path != ":memory:":
-                self._conn.execute("PRAGMA journal_mode=WAL;")
-                self._conn.execute("PRAGMA synchronous=NORMAL;")
-            self._conn.execute("PRAGMA busy_timeout=10000;")
-            # If audit_events already exists on disk, record whether any append-only
-            # triggers were dropped offline before CREATE TRIGGER IF NOT EXISTS runs.
-            has_audit_table = self._conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_events'"
-            ).fetchone()
-            if has_audit_table is not None:
-                existing_trigs = {
-                    row["name"]
-                    for row in self._conn.execute(
-                        "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'"
-                    ).fetchall()
-                    if row["sql"] and "RAISE(ABORT" in str(row["sql"]).upper()
-                }
+            # If audit_events already exists, record whether any append-only
+            # triggers were dropped offline before ensuring triggers exist.
+            if self._conn.table_exists("audit_events"):
+                existing_trigs = self._conn.list_audit_triggers("audit_events")
                 self._audit_triggers_missing_on_open = [
                     t for t in self.REQUIRED_AUDIT_TRIGGERS if t not in existing_trigs
                 ]
@@ -253,24 +243,7 @@ class GovernanceStore:
                 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(timestamp DESC);
                 CREATE INDEX IF NOT EXISTS idx_audit_sbx ON audit_events(sandbox_id);
 
-                CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_update
-                BEFORE UPDATE ON audit_events
-                BEGIN
-                    SELECT RAISE(ABORT, 'audit_events is append-only: UPDATE is forbidden');
-                END;
 
-                CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_delete
-                BEFORE DELETE ON audit_events
-                BEGIN
-                    SELECT RAISE(ABORT, 'audit_events is append-only: DELETE is forbidden');
-                END;
-
-                CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_replace
-                BEFORE INSERT ON audit_events
-                WHEN EXISTS (SELECT 1 FROM audit_events WHERE event_id = NEW.event_id)
-                BEGIN
-                    SELECT RAISE(ABORT, 'audit_events is append-only: replacing existing rows is forbidden');
-                END;
 
                 CREATE TABLE IF NOT EXISTS tenant_policies (
                     tenant_id TEXT PRIMARY KEY,
@@ -341,8 +314,11 @@ class GovernanceStore:
             )
             """
         )
+        self._conn.ensure_audit_append_only_triggers()
+        if isinstance(self._conn, PostgresDatabase):
+            self._conn.record_runtime_migration(100, "100_runtime_control_plane_v1")
         for table, col, ddl in migrations:
-            cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            cols = self._conn.columns(table)
             if col not in cols:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         self._conn.execute(
@@ -353,17 +329,14 @@ class GovernanceStore:
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_events(tenant_id, timestamp DESC)")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_job ON tasks(job_id, tenant_id, status)")
 
-    def _begin_immediate(self) -> None:
-        self._conn.execute("BEGIN IMMEDIATE")
+    def _begin_immediate(self, lock_key: str = "boxrouter:governance") -> None:
+        self._conn.begin_write(lock_key)
 
     def _commit(self) -> None:
-        self._conn.execute("COMMIT")
+        self._conn.commit()
 
     def _rollback(self) -> None:
-        try:
-            self._conn.execute("ROLLBACK")
-        except sqlite3.OperationalError:
-            pass
+        self._conn.rollback()
 
     # --- Worker Heartbeats & Readiness ---
 
@@ -622,7 +595,7 @@ class GovernanceStore:
                         INSERT INTO provider_spend (provider_id, spent_free_credit_usd)
                         VALUES (?, ?)
                         ON CONFLICT(provider_id) DO UPDATE
-                        SET spent_free_credit_usd = spent_free_credit_usd + excluded.spent_free_credit_usd
+                        SET spent_free_credit_usd = provider_spend.spent_free_credit_usd + excluded.spent_free_credit_usd
                         """,
                         (provider_id, actual_cost_usd),
                     )
@@ -658,11 +631,26 @@ class GovernanceStore:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT OR REPLACE INTO pool_entries (
+                INSERT INTO pool_entries (
                     sandbox_id, tenant_id, workspace_id, template_version,
                     provider_id, provider_sandbox_id, pool_key, state,
                     lease_owner, lease_expires_at, uses, max_uses, created_at, idle_since, expires_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+                ON CONFLICT(sandbox_id) DO UPDATE SET
+                    tenant_id = excluded.tenant_id,
+                    workspace_id = excluded.workspace_id,
+                    template_version = excluded.template_version,
+                    provider_id = excluded.provider_id,
+                    provider_sandbox_id = excluded.provider_sandbox_id,
+                    pool_key = excluded.pool_key,
+                    state = excluded.state,
+                    lease_owner = excluded.lease_owner,
+                    lease_expires_at = excluded.lease_expires_at,
+                    uses = excluded.uses,
+                    max_uses = excluded.max_uses,
+                    created_at = excluded.created_at,
+                    idle_since = excluded.idle_since,
+                    expires_at = excluded.expires_at
                 """,
                 (
                     sandbox_id,
@@ -920,7 +908,7 @@ class GovernanceStore:
                 row = self._conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
             return self._row_to_job(row) if row else None
 
-    def _row_to_job(self, row: sqlite3.Row) -> JobRecord:
+    def _row_to_job(self, row: Any) -> JobRecord:
         counts = self._conn.execute(
             """
             SELECT status, COUNT(*) AS cnt, COALESCE(SUM(measured_cost_usd), 0.0) AS mcost
@@ -1274,7 +1262,7 @@ class GovernanceStore:
             )
             return cur.rowcount
 
-    def _row_to_task(self, r: sqlite3.Row) -> TaskRecord:
+    def _row_to_task(self, r: Any) -> TaskRecord:
         return TaskRecord(
             task_id=r["task_id"],
             job_id=r["job_id"],
@@ -1433,13 +1421,37 @@ class GovernanceStore:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT OR REPLACE INTO sandboxes (
+                INSERT INTO sandboxes (
                     sandbox_id, tenant_id, workspace_id, provider_id, provider_sandbox_id, state, workload,
                     vcpu, ram_gb, gpu, image, isolation, privacy_zone, timeout_sec,
                     enforces_timeout, reserved_cost_usd, actual_cost_usd, cost_source,
                     uses_free_tier, created_at, expires_at, terminated_at,
                     route_decision_json, metadata_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(sandbox_id) DO UPDATE SET
+                    tenant_id = excluded.tenant_id,
+                    workspace_id = excluded.workspace_id,
+                    provider_id = excluded.provider_id,
+                    provider_sandbox_id = excluded.provider_sandbox_id,
+                    state = excluded.state,
+                    workload = excluded.workload,
+                    vcpu = excluded.vcpu,
+                    ram_gb = excluded.ram_gb,
+                    gpu = excluded.gpu,
+                    image = excluded.image,
+                    isolation = excluded.isolation,
+                    privacy_zone = excluded.privacy_zone,
+                    timeout_sec = excluded.timeout_sec,
+                    enforces_timeout = excluded.enforces_timeout,
+                    reserved_cost_usd = excluded.reserved_cost_usd,
+                    actual_cost_usd = excluded.actual_cost_usd,
+                    cost_source = excluded.cost_source,
+                    uses_free_tier = excluded.uses_free_tier,
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at,
+                    terminated_at = excluded.terminated_at,
+                    route_decision_json = excluded.route_decision_json,
+                    metadata_json = excluded.metadata_json
                 """,
                 (
                     rec.sandbox_id,
@@ -1501,7 +1513,7 @@ class GovernanceStore:
             ).fetchall()
             return [self._row_to_sandbox(r) for r in rows]
 
-    def _row_to_sandbox(self, row: sqlite3.Row) -> SandboxRecord:
+    def _row_to_sandbox(self, row: Any) -> SandboxRecord:
         from boxrouter.models import RouteDecision
 
         route_dec = (
@@ -1541,8 +1553,11 @@ class GovernanceStore:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT OR REPLACE INTO tenant_policies (tenant_id, policy_json, updated_at)
+                INSERT INTO tenant_policies (tenant_id, policy_json, updated_at)
                 VALUES (?, ?, ?)
+                ON CONFLICT(tenant_id) DO UPDATE SET
+                    policy_json = excluded.policy_json,
+                    updated_at = excluded.updated_at
                 """,
                 (tenant_id, policy_json, now_iso),
             )
@@ -1698,9 +1713,7 @@ class GovernanceStore:
         missing triggers both at runtime and when missing upon opening an existing DB.
         """
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'"
-            ).fetchall()
+            valid_present = self._conn.list_audit_triggers("audit_events")
             inc_rows = self._conn.execute(
                 """
                 SELECT incident_id, detected_at, missing_triggers_json
@@ -1709,11 +1722,6 @@ class GovernanceStore:
                 ORDER BY detected_at ASC
                 """
             ).fetchall()
-        valid_present = {
-            row["name"]
-            for row in rows
-            if row["sql"] and "RAISE(ABORT" in str(row["sql"]).upper()
-        }
         missing_now = [t for t in self.REQUIRED_AUDIT_TRIGGERS if t not in valid_present]
         persisted_incidents: List[Dict[str, Any]] = []
         combined_missing: List[str] = list(self._audit_triggers_missing_on_open)

@@ -430,18 +430,12 @@ class FinOpsEngine:
                 );
                 """
             )
-            cols = {
-                row["name"]
-                for row in self.store._conn.execute("PRAGMA table_info(finops_cost_records)").fetchall()
-            }
+            cols = self.store._conn.columns("finops_cost_records")
             if "gpu_hours" not in cols:
                 self.store._conn.execute(
-                    "ALTER TABLE finops_cost_records ADD COLUMN gpu_hours REAL NOT NULL DEFAULT 0.0"
+                    "ALTER TABLE finops_cost_records ADD COLUMN gpu_hours DOUBLE PRECISION NOT NULL DEFAULT 0.0"
                 )
-            res_cols = {
-                row["name"]
-                for row in self.store._conn.execute("PRAGMA table_info(finops_budget_reservations)").fetchall()
-            }
+            res_cols = self.store._conn.columns("finops_budget_reservations")
             if "concurrent_count" not in res_cols:
                 self.store._conn.execute(
                     "ALTER TABLE finops_budget_reservations ADD COLUMN concurrent_count INTEGER NOT NULL DEFAULT 1"
@@ -458,10 +452,11 @@ class FinOpsEngine:
                 ver_id = f"pt_{spec.id}_v1"
                 self.store._conn.execute(
                     """
-                    INSERT OR IGNORE INTO finops_price_tables (
+                    INSERT INTO finops_price_tables (
                         version_id, provider_id, region, sku, gpu_type,
                         billing_unit_sec, effective_from, pricing_json, discount_rules_json
                     ) VALUES (?, ?, ?, 'standard', ?, ?, ?, ?, '{}')
+                    ON CONFLICT(version_id) DO NOTHING
                     """,
                     (
                         ver_id,
@@ -502,10 +497,19 @@ class FinOpsEngine:
         with self.store._lock:
             self.store._conn.execute(
                 """
-                INSERT OR REPLACE INTO finops_price_tables (
+                INSERT INTO finops_price_tables (
                     version_id, provider_id, region, sku, gpu_type,
                     billing_unit_sec, effective_from, pricing_json, discount_rules_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(version_id) DO UPDATE SET
+                    provider_id = excluded.provider_id,
+                    region = excluded.region,
+                    sku = excluded.sku,
+                    gpu_type = excluded.gpu_type,
+                    billing_unit_sec = excluded.billing_unit_sec,
+                    effective_from = excluded.effective_from,
+                    pricing_json = excluded.pricing_json,
+                    discount_rules_json = excluded.discount_rules_json
                 """,
                 (
                     ver.version_id,
@@ -950,11 +954,24 @@ class FinOpsEngine:
         with self.store._lock:
             self.store._conn.execute(
                 """
-                INSERT OR REPLACE INTO finops_budgets (
+                INSERT INTO finops_budgets (
                     budget_id, tenant_id, project_id, agent_id, provider_id,
                     daily_limit_usd, monthly_limit_usd, max_concurrent, max_duration_sec,
                     max_gpu_hours_daily, max_daily_tasks, over_budget_action, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(budget_id) DO UPDATE SET
+                    tenant_id = excluded.tenant_id,
+                    project_id = excluded.project_id,
+                    agent_id = excluded.agent_id,
+                    provider_id = excluded.provider_id,
+                    daily_limit_usd = excluded.daily_limit_usd,
+                    monthly_limit_usd = excluded.monthly_limit_usd,
+                    max_concurrent = excluded.max_concurrent,
+                    max_duration_sec = excluded.max_duration_sec,
+                    max_gpu_hours_daily = excluded.max_gpu_hours_daily,
+                    max_daily_tasks = excluded.max_daily_tasks,
+                    over_budget_action = excluded.over_budget_action,
+                    updated_at = excluded.updated_at
                 """,
                 (
                     rule.budget_id,
@@ -1276,7 +1293,7 @@ class FinOpsEngine:
         exp_iso = (now + timedelta(seconds=max(10, ttl_sec))).isoformat()
         stored_conc = max(0, int(concurrent_increment if concurrent_count is None else concurrent_count))
         with self.store._lock:
-            self.store._conn.execute("BEGIN IMMEDIATE")
+            self.store._conn.begin_write("boxrouter:finops")
             try:
                 self.store._conn.execute(
                     "DELETE FROM finops_budget_reservations WHERE expires_at <= ?",
@@ -1321,7 +1338,7 @@ class FinOpsEngine:
                     exclude_reservation_id=effective_exclude,
                 )
                 if not result.allowed:
-                    self.store._conn.execute("COMMIT")
+                    self.store._conn.commit()
                     return result, None
                 if transfer_row is not None:
                     # Transfer: reuse the caller's existing slot instead of double-reserving.
@@ -1343,7 +1360,7 @@ class FinOpsEngine:
                             transfer_reservation_id,
                         ),
                     )
-                    self.store._conn.execute("COMMIT")
+                    self.store._conn.commit()
                     return result, str(transfer_reservation_id)
                 res_id = f"bres_{uuid.uuid4().hex[:14]}"
                 self.store._conn.execute(
@@ -1369,11 +1386,11 @@ class FinOpsEngine:
                         exp_iso,
                     ),
                 )
-                self.store._conn.execute("COMMIT")
+                self.store._conn.commit()
                 return result, res_id
             except BaseException:
                 try:
-                    self.store._conn.execute("ROLLBACK")
+                    self.store._conn.rollback()
                 except Exception:
                     pass
                 raise
@@ -1397,7 +1414,7 @@ class FinOpsEngine:
         now_iso = now.isoformat()
         exp_iso = (now + timedelta(seconds=max(60, ttl_sec))).isoformat()
         with self.store._lock:
-            self.store._conn.execute("BEGIN IMMEDIATE")
+            self.store._conn.begin_write("boxrouter:finops")
             try:
                 self.store._conn.execute(
                     "DELETE FROM finops_budget_reservations WHERE expires_at <= ?",
@@ -1433,7 +1450,7 @@ class FinOpsEngine:
                         if first_fail is None:
                             first_fail = p_res
                 if first_fail is not None:
-                    self.store._conn.execute("COMMIT")
+                    self.store._conn.commit()
                     return first_fail, offending, []
 
                 inserted_ids: List[str] = []
@@ -1462,11 +1479,11 @@ class FinOpsEngine:
                         ),
                     )
                     inserted_ids.append(res_id)
-                self.store._conn.execute("COMMIT")
+                self.store._conn.commit()
                 return overall, [], inserted_ids
             except BaseException:
                 try:
-                    self.store._conn.execute("ROLLBACK")
+                    self.store._conn.rollback()
                 except Exception:
                     pass
                 raise
@@ -1525,13 +1542,13 @@ class FinOpsEngine:
                     total_cost_usd, updated_at
                 ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(provider_id, task_type) DO UPDATE SET
-                    sample_count = sample_count + 1,
-                    success_count = success_count + excluded.success_count,
-                    failure_count = failure_count + excluded.failure_count,
-                    total_cold_start_ms = total_cold_start_ms + excluded.total_cold_start_ms,
-                    total_queue_wait_ms = total_queue_wait_ms + excluded.total_queue_wait_ms,
-                    total_exec_latency_ms = total_exec_latency_ms + excluded.total_exec_latency_ms,
-                    total_cost_usd = total_cost_usd + excluded.total_cost_usd,
+                    sample_count = finops_telemetry.sample_count + 1,
+                    success_count = finops_telemetry.success_count + excluded.success_count,
+                    failure_count = finops_telemetry.failure_count + excluded.failure_count,
+                    total_cold_start_ms = finops_telemetry.total_cold_start_ms + excluded.total_cold_start_ms,
+                    total_queue_wait_ms = finops_telemetry.total_queue_wait_ms + excluded.total_queue_wait_ms,
+                    total_exec_latency_ms = finops_telemetry.total_exec_latency_ms + excluded.total_exec_latency_ms,
+                    total_cost_usd = finops_telemetry.total_cost_usd + excluded.total_cost_usd,
                     updated_at = excluded.updated_at
                 """,
                 (

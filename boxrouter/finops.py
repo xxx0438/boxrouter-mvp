@@ -303,7 +303,7 @@ class FinOpsEngine:
         self._seed_default_price_tables()
 
     def _init_schema(self) -> None:
-        with self.store._lock:
+        with self.store._lock, self.store._conn.schema_guard():
             self.store._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS finops_price_tables (
@@ -432,18 +432,17 @@ class FinOpsEngine:
             )
             cols = self.store._conn.columns("finops_cost_records")
             if "gpu_hours" not in cols:
-                self.store._conn.execute(
-                    "ALTER TABLE finops_cost_records ADD COLUMN gpu_hours DOUBLE PRECISION NOT NULL DEFAULT 0.0"
+                gpu_type = "DOUBLE PRECISION" if self.store._conn.dialect == "postgresql" else "REAL"
+                self.store._conn.add_column_if_missing(
+                    "finops_cost_records", "gpu_hours", f"{gpu_type} NOT NULL DEFAULT 0.0"
                 )
             res_cols = self.store._conn.columns("finops_budget_reservations")
             if "concurrent_count" not in res_cols:
-                self.store._conn.execute(
-                    "ALTER TABLE finops_budget_reservations ADD COLUMN concurrent_count INTEGER NOT NULL DEFAULT 1"
+                self.store._conn.add_column_if_missing(
+                    "finops_budget_reservations", "concurrent_count", "INTEGER NOT NULL DEFAULT 1"
                 )
             if "job_id" not in res_cols:
-                self.store._conn.execute(
-                    "ALTER TABLE finops_budget_reservations ADD COLUMN job_id TEXT"
-                )
+                self.store._conn.add_column_if_missing("finops_budget_reservations", "job_id", "TEXT")
 
     def _seed_default_price_tables(self) -> None:
         now_iso = _utc_now().isoformat()

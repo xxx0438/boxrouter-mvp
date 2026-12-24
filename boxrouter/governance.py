@@ -67,7 +67,10 @@ class GovernanceStore:
         return self._conn
 
     def _init_schema(self) -> None:
-        with self._lock:
+        with self._lock, self._conn.schema_guard():
+            # The schema guard holds one session-level PostgreSQL advisory lock across
+            # table creation, column migrations, indexes, triggers and the migration record,
+            # so concurrent first startups on a fresh schema are serialized end to end.
             # If audit_events already exists, record whether any append-only
             # triggers were dropped offline before ensuring triggers exist.
             if self._conn.table_exists("audit_events"):
@@ -320,7 +323,7 @@ class GovernanceStore:
         for table, col, ddl in migrations:
             cols = self._conn.columns(table)
             if col not in cols:
-                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+                self._conn.add_column_if_missing(table, col, ddl)
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_pool_lookup "
             "ON pool_entries(tenant_id, workspace_id, pool_key, state, expires_at)"

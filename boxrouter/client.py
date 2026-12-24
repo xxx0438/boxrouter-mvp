@@ -28,6 +28,7 @@ from boxrouter.models import (
     RouteDecision,
     SandboxRecord,
     SandboxRequest,
+    PoolState,
     SandboxState,
     TaskRecord,
     TaskStatus,
@@ -139,6 +140,10 @@ class BoxRouter:
             self._adapters: Dict[str, ProviderAdapter] = {}
             self._sandbox_secrets: Dict[str, List[str]] = {}
             self._lock = threading.RLock()
+            # Sandboxes created by this BoxRouter instance. close() only shuts down these
+            # (plus pool sandboxes leased by this instance), so one process exiting does not
+            # terminate sandboxes that other processes sharing the database still use.
+            self._owned_sandbox_ids: set = set()
 
             for spec in self.registry.list_specs():
                 self._adapters[spec.id] = create_adapter(spec, allow_simulated_cloud=allow_simulated_cloud)
@@ -146,6 +151,13 @@ class BoxRouter:
             self.warm_pool = WarmSandboxPool(self, owner_id=self.owner_id)
             self.scheduler = DurableScheduler(self, num_workers=num_workers, worker_prefix=self.owner_id)
             self.sessions = SessionManager(self)
+            # Clean spawn markers left by a process that died hard (os._exit / SIGKILL) during
+            # a local spawn. Only intents older than the default 60 s threshold are considered,
+            # and recorded live sandboxes are never touched.
+            try:
+                self.recover_unrecorded_spawn_intents()
+            except Exception:
+                pass
             self.vault = SecretVault(self)
             self.policy = PolicyEngine(self)
             self.concurrency_engine = AsyncConcurrencyEngine(self, max_global_concurrency=num_workers)
@@ -534,8 +546,13 @@ class BoxRouter:
                     route_decision=decision,
                     metadata=req.metadata,
                 )
-                self.store.save_sandbox(record)
+                # Record the id before the write commits: if save_sandbox commits and then
+                # raises (or a BaseException lands between the commit and the next line),
+                # the failure handlers below still know which recorded sandbox to clean up.
                 saved_sandbox_id = sandbox_id
+                self.store.save_sandbox(record)
+                with self._lock:
+                    self._owned_sandbox_ids.add(sandbox_id)
                 if spawn_marker:
                     # The sandbox row now carries the provider id; the intent is no longer needed.
                     try:
@@ -590,10 +607,12 @@ class BoxRouter:
                         self.terminate(saved_sandbox_id, reason="spawn_post_save_failed")
                     except Exception:
                         pass
-                elif spawn_marker and planned_for_marker:
+                if spawn_marker and planned_for_marker:
                     # adapter.spawn (or a later step before save_sandbox) failed in this process:
                     # remove the marker directory if no sandbox row was recorded for it.
+                    # If the sandbox row was recorded, drop the now-useless intent row instead.
                     self.discard_unrecorded_spawn_marker(planned_for_marker)
+                    self._drop_intent_for_recorded_sandbox(planned_for_marker)
                 non_budget_failures += 1
                 self._release_attempt_reservation(budget_res_id, task_res_id)
                 budget_res_id = None
@@ -628,11 +647,13 @@ class BoxRouter:
                         self.terminate(saved_sandbox_id, reason="spawn_post_save_failed")
                     except Exception:
                         pass
-                elif spawn_marker and planned_for_marker:
+                if spawn_marker and planned_for_marker:
                     # KeyboardInterrupt/SystemExit after adapter.spawn returned and before
-                    # save_sandbox: remove the unrecorded marker now.
+                    # save_sandbox: remove the unrecorded marker now. If the sandbox row was
+                    # recorded, drop the now-useless intent row instead.
                     try:
                         self.discard_unrecorded_spawn_marker(planned_for_marker)
+                        self._drop_intent_for_recorded_sandbox(planned_for_marker)
                     except Exception:
                         pass
                 self._release_attempt_reservation(budget_res_id, task_res_id)
@@ -908,6 +929,22 @@ class BoxRouter:
         except Exception:
             return False
 
+    def _drop_intent_for_recorded_sandbox(self, planned_sandbox_id: str) -> bool:
+        """Delete an intent row whose sandbox row exists (the marker is no longer needed)."""
+        try:
+            with self.store._lock:
+                recorded = self.store._conn.execute(
+                    "SELECT 1 FROM sandboxes WHERE sandbox_id = ? LIMIT 1", (planned_sandbox_id,)
+                ).fetchone()
+                if recorded is None:
+                    return False
+                cur = self.store._conn.execute(
+                    "DELETE FROM spawn_provider_intents WHERE planned_sandbox_id = ?", (planned_sandbox_id,)
+                )
+            return bool(getattr(cur, "rowcount", 0) > 0)
+        except Exception:
+            return False
+
     def recover_unrecorded_spawn_intents(self, stale_after_sec: float = 60.0) -> int:
         """Clean stale unrecorded spawn markers (e.g. after a hard crash during ordinary/pool spawn)."""
         cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max(0.0, stale_after_sec))).isoformat()
@@ -918,9 +955,27 @@ class BoxRouter:
             ).fetchall()
         cleaned = 0
         for row in rows:
-            if self.discard_unrecorded_spawn_marker(str(row["planned_sandbox_id"])):
+            planned = str(row["planned_sandbox_id"])
+            if self.discard_unrecorded_spawn_marker(planned):
+                cleaned += 1
+            elif self._drop_stale_recorded_intent(planned):
+                # The sandbox was recorded (for example the process died after save_sandbox
+                # but before deleting the intent): the intent row is stale bookkeeping only.
                 cleaned += 1
         return cleaned
+
+    def _drop_stale_recorded_intent(self, planned_sandbox_id: str) -> bool:
+        try:
+            with self.store._lock:
+                recorded = self.store._conn.execute(
+                    "SELECT state FROM sandboxes WHERE sandbox_id = ? LIMIT 1", (planned_sandbox_id,)
+                ).fetchone()
+            if recorded is None or str(recorded["state"]) != SandboxState.TERMINATED.value:
+                # Never touch intents of live recorded sandboxes.
+                return False
+            return self._drop_intent_for_recorded_sandbox(planned_sandbox_id)
+        except Exception:
+            return False
 
     def terminate(self, sandbox_id: str, reason: str = "client_terminated") -> SandboxRecord:
         with self._lock:
@@ -976,13 +1031,57 @@ class BoxRouter:
     ) -> List[AuditEvent]:
         return self.store.list_audit_events(sandbox_id=sandbox_id, tenant_id=tenant_id, limit=limit)
 
+    def _pool_entry_leased_by_other(self, sandbox_id: str) -> bool:
+        rows = self.store.pool_list(states=[PoolState.LEASED])
+        for r in rows:
+            if r["sandbox_id"] == sandbox_id:
+                owner = r.get("lease_owner") or r.get("owner_worker_id")
+                return bool(owner) and owner != self.owner_id
+        return False
+
+    def _drain_owned_pool_entries(self) -> int:
+        """Drain pool entries this instance created or currently leases, never other processes'."""
+        with self._lock:
+            owned = set(self._owned_sandbox_ids)
+        drained = 0
+        rows = self.store.pool_list(
+            states=[PoolState.IDLE, PoolState.LEASED, PoolState.EXPIRED, PoolState.UNHEALTHY],
+        )
+        for r in rows:
+            sid = r["sandbox_id"]
+            lease_owner = r.get("lease_owner") or r.get("owner_worker_id")
+            leased = r["state"] == PoolState.LEASED.value
+            if leased and lease_owner and lease_owner != self.owner_id:
+                continue
+            leased_here = leased and lease_owner == self.owner_id
+            if sid not in owned and not leased_here:
+                continue
+            self.store.pool_transition(sid, PoolState.TERMINATING, clear_lease=True)
+            try:
+                self.terminate(sid, reason="pool_drained")
+            except Exception:
+                pass
+            finally:
+                with self.warm_pool._lock:
+                    self.warm_pool._sessions.pop(sid, None)
+                self.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
+                drained += 1
+        return drained
+
     def close(self) -> None:
         self.scheduler.stop_workers()
         self.reaper.stop()
-        self.warm_pool.drain()
-        for rec in self.store.list_sandboxes(state=SandboxState.RUNNING):
+        self._drain_owned_pool_entries()
+        with self._lock:
+            owned = set(self._owned_sandbox_ids)
+        for sid in sorted(owned):
             try:
-                self.terminate(rec.sandbox_id, reason="router_shutdown")
+                rec = self.store.get_sandbox(sid)
+                if rec is None or rec.state != SandboxState.RUNNING:
+                    continue
+                if self._pool_entry_leased_by_other(sid):
+                    continue
+                self.terminate(sid, reason="router_shutdown")
             except Exception:
                 pass
         self._sandbox_secrets.clear()

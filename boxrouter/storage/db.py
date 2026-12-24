@@ -5,7 +5,9 @@ import importlib
 import os
 import re
 import sqlite3
+import threading
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
@@ -269,6 +271,12 @@ def _split_sql_statements(script: str) -> List[str]:
 
 
 _REAL_TYPE_RE = re.compile(r"\bREAL\b")
+_CREATE_TABLE_INE_RE = re.compile(
+    r'^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?', re.IGNORECASE
+)
+_CREATE_INDEX_INE_RE = re.compile(
+    r'^CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?', re.IGNORECASE
+)
 
 
 def _translate_ddl_for_postgres(sql: str) -> str:
@@ -345,6 +353,13 @@ class Database(ABC):
     @abstractmethod
     def close(self) -> None: ...
 
+    def schema_guard(self):
+        """Serialize schema creation/migration across processes (no-op by default)."""
+        return contextmanager(lambda: (yield))()
+
+    def add_column_if_missing(self, table: str, column: str, ddl: str) -> bool:
+        raise NotImplementedError
+
 
 class SQLiteDatabase(Database):
     dialect = "sqlite"
@@ -372,6 +387,12 @@ class SQLiteDatabase(Database):
 
     def executescript(self, sql: str) -> None:
         self._raw.executescript(sql)
+
+    def add_column_if_missing(self, table: str, column: str, ddl: str) -> bool:
+        if column in self.columns(table):
+            return False
+        self._raw.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        return True
 
     def begin_write(self, lock_key: str = "boxrouter:write") -> None:
         self._raw.execute("BEGIN IMMEDIATE")
@@ -446,6 +467,8 @@ class PostgresDatabase(Database):
 
     def __init__(self, dsn: str, conn: Optional[Any] = None) -> None:
         self.dsn = dsn
+        self._schema_lock = threading.RLock()
+        self._schema_depth = 0
         try:
             psycopg = importlib.import_module("psycopg")
         except ImportError as exc:
@@ -480,19 +503,74 @@ class PostgresDatabase(Database):
             cur.executemany(pg_sql, norm)
             return _PostgresCursorWrapper(cur)
 
+    @contextmanager
+    def schema_guard(self):
+        """Hold the session-level boxrouter:ddl advisory lock for a whole schema phase.
+
+        Unlike the transaction-level lock taken by begin_write, a session lock spans
+        several transactions, so table creation, column migrations, index creation,
+        triggers and the migration record can all run under one lock. Re-entrant per
+        connection (guard inside guard, or guard around executescript).
+        """
+        with self._schema_lock:
+            if self._schema_depth == 0:
+                self._raw.execute("SELECT pg_advisory_lock(hashtext(%s))", ("boxrouter:ddl",))
+            self._schema_depth += 1
+            try:
+                yield
+            finally:
+                self._schema_depth -= 1
+                if self._schema_depth == 0:
+                    try:
+                        self._raw.execute("SELECT pg_advisory_unlock(hashtext(%s))", ("boxrouter:ddl",))
+                    except Exception:
+                        pass
+
+    def _ddl_object_exists(self, stmt: str) -> bool:
+        """True if a CREATE TABLE/INDEX IF NOT EXISTS statement's object already exists.
+
+        CREATE INDEX IF NOT EXISTS still takes a ShareLock on the table when the
+        index already exists, which can deadlock with concurrent writers. Skipping
+        statements whose object exists avoids taking those locks on an initialized schema.
+        Must be called while holding the schema guard.
+        """
+        m = _CREATE_TABLE_INE_RE.match(stmt)
+        if m:
+            return self.table_exists(m.group(1))
+        m = _CREATE_INDEX_INE_RE.match(stmt)
+        if m:
+            row = self._raw.execute(
+                "SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = %s",
+                (m.group(1),),
+            ).fetchone()
+            return row is not None
+        return False
+
     def executescript(self, sql: str) -> None:
         translated = _translate_ddl_for_postgres(sql)
         stmts = [s for s in _split_sql_statements(translated) if not s.upper().startswith("PRAGMA ")]
         if not stmts:
             return
-        self.begin_write("boxrouter:ddl")
-        try:
-            for stmt in stmts:
-                self._raw.execute(stmt)
-            self.commit()
-        except BaseException:
-            self.rollback()
-            raise
+        with self.schema_guard():
+            pending = [s for s in stmts if not self._ddl_object_exists(s)]
+            if not pending:
+                return
+            self.begin_write("boxrouter:ddl")
+            try:
+                for stmt in pending:
+                    self._raw.execute(stmt)
+                self.commit()
+            except BaseException:
+                self.rollback()
+                raise
+
+    def add_column_if_missing(self, table: str, column: str, ddl: str) -> bool:
+        """Add a column only if it is missing, under the schema guard. Returns True if added."""
+        with self.schema_guard():
+            if column in self.columns(table):
+                return False
+            self.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
+            return True
 
     def begin_write(self, lock_key: str = "boxrouter:write") -> None:
         self._raw.execute("BEGIN")
@@ -557,7 +635,23 @@ class PostgresDatabase(Database):
         }
 
     def ensure_audit_append_only_triggers(self) -> None:
-        self.begin_write("boxrouter:schema_audit_triggers")
+        with self.schema_guard():
+            self._ensure_audit_append_only_triggers_locked()
+
+    def _ensure_audit_append_only_triggers_locked(self) -> None:
+        if self.table_exists("audit_events"):
+            present = self.list_audit_triggers("audit_events")
+            if all(
+                t in present
+                for t in (
+                    "trg_audit_events_no_update",
+                    "trg_audit_events_no_delete",
+                    "trg_audit_events_no_replace",
+                )
+            ):
+                # Nothing to create: do not take locks on audit_events or pg_proc.
+                return
+        self.begin_write("boxrouter:ddl")
         try:
             self._raw.execute(
                 """
@@ -603,7 +697,17 @@ class PostgresDatabase(Database):
             raise
 
     def record_runtime_migration(self, version: int, name: str) -> None:
-        self.begin_write("boxrouter:schema_migrations")
+        with self.schema_guard():
+            self._record_runtime_migration_locked(version, name)
+
+    def _record_runtime_migration_locked(self, version: int, name: str) -> None:
+        if self.table_exists("schema_migrations"):
+            row = self._raw.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = %s", (version,)
+            ).fetchone()
+            if row is not None:
+                return
+        self.begin_write("boxrouter:ddl")
         try:
             self._raw.execute(
                 """

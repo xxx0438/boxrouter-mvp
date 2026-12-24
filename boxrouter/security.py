@@ -435,7 +435,7 @@ class PostgresAPIKeyStore:
         self._init_schema()
 
     def _init_schema(self) -> None:
-        with self._lock:
+        with self._lock, self._conn.schema_guard():
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS api_keys (

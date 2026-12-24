@@ -103,7 +103,7 @@ class SessionManager:
 
     def _init_tables(self) -> None:
         conn = self._router.store._conn
-        with self._router.store._lock:
+        with self._router.store._lock, conn.schema_guard():
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS workspaces (
@@ -209,7 +209,7 @@ class SessionManager:
                 ("resume_restored", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if col not in sess_cols:
-                    conn.execute(f"ALTER TABLE agent_sessions ADD COLUMN {col} {ddl}")
+                    conn.add_column_if_missing("agent_sessions", col, ddl)
 
     # --- Workspaces ---
 

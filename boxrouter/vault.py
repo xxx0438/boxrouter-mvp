@@ -71,7 +71,7 @@ class SecretVault:
         self._init_table()
 
     def _init_table(self) -> None:
-        with self._router.store._lock:
+        with self._router.store._lock, self._router.store._conn.schema_guard():
             self._router.store._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS secrets (

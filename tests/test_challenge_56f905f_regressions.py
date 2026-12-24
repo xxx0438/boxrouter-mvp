@@ -227,12 +227,12 @@ _CHILD = textwrap.dedent(
             os._exit(137)
         a.restore_snapshot = rr
     else:
-        o = r.sessions._save_session
-        def sv(x):
-            o(x)
-            if x.state.value == "active":
-                os._exit(137)
-        r.sessions._save_session = sv
+        o = r.finops.record_execution_cost
+        def rc(*x, **k):
+            res = o(*x, **k)
+            os._exit(137)
+            return res
+        r.finops.record_execution_cost = rc
     r.sessions.resume_session(s.session_id, tenant_id="t1")
     """
 )

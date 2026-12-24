@@ -682,13 +682,11 @@ class SessionManager:
                         new_state = SessionState.ACTIVE.value
                         new_sbx = row["resume_sandbox_id"]
                         keep_token = False
-                orphan_sbx = None
-                if (
-                    new_state == SessionState.PAUSED.value
-                    and row.get("resume_sandbox_id")
-                    and row.get("resume_sandbox_id") != row.get("sandbox_id")
-                ):
-                    orphan_sbx = row["resume_sandbox_id"]
+                orphan_sbxs: List[str] = []
+                if new_state == SessionState.PAUSED.value:
+                    for cand in (row.get("resume_sandbox_id"), charged_sbx):
+                        if cand and cand != row.get("sandbox_id") and str(cand) not in orphan_sbxs:
+                            orphan_sbxs.append(str(cand))
                 cur = store._conn.execute(
                     """
                     UPDATE agent_sessions
@@ -717,7 +715,7 @@ class SessionManager:
                     self._router.finops.release_budget_reservation(res_id)
                 except Exception:
                     pass
-            if orphan_sbx:
+            for orphan_sbx in orphan_sbxs:
                 # Rebuilt sandbox of an unfinished snapshot resume: do not leak it.
                 try:
                     self._router.terminate(orphan_sbx, reason="session_resume_abandoned")
@@ -796,6 +794,7 @@ class SessionManager:
                 sess_project_id = ws.project_id
         sess_agent_id = sess.agent_id
 
+        rebuilt_sandbox_id: Optional[str] = None
         try:
             with tag_resume_costs(resume_token):
                 if sess.pause_strategy == PauseStrategy.NATIVE_PAUSE and sess.sandbox_id:
@@ -901,18 +900,73 @@ class SessionManager:
                         allow_providers=[sess.provider_id],
                     )
                     new_box = self._router.spawn(req, tenant_id=tenant_id)
+                    rebuilt_sandbox_id = new_box.sandbox_id
                     with self._router.store._lock:
-                        self._router.store._conn.execute(
-                            "UPDATE agent_sessions SET resume_sandbox_id = ? WHERE session_id = ? AND state = ?",
-                            (new_box.sandbox_id, session_id, SessionState.RESUMING.value),
+                        cur = self._router.store._conn.execute(
+                            """
+                            UPDATE agent_sessions
+                            SET resume_sandbox_id = ?
+                            WHERE session_id = ? AND tenant_id = ? AND state = ?
+                              AND resume_owner = ? AND resume_token = ?
+                            """,
+                            (
+                                new_box.sandbox_id,
+                                session_id,
+                                tenant_id,
+                                SessionState.RESUMING.value,
+                                self._resume_owner,
+                                resume_token,
+                            ),
                         )
+                        still_resuming = cur.rowcount == 1
+                    if not still_resuming:
+                        # O-1: session was closed while spawn() was in flight.
+                        try:
+                            self._router.terminate(rebuilt_sandbox_id, reason="session_closed_during_resume")
+                        except Exception:
+                            pass
+                        rebuilt_sandbox_id = None
+                        raise RuntimeError(f"Session '{session_id}' was closed during resume")
                     adapter = self._router._adapters[sess.provider_id]
-                    adapter.restore_snapshot(new_box.record.provider_sandbox_id, snap.provider_snapshot_id)
+                    try:
+                        adapter.restore_snapshot(new_box.record.provider_sandbox_id, snap.provider_snapshot_id)
+                    except BaseException:
+                        # O-2: terminate the rebuilt sandbox and remove the incomplete resume's
+                        # cost record so failed restores neither leak sandboxes nor leave charges.
+                        try:
+                            self._router.terminate(rebuilt_sandbox_id, reason="session_resume_restore_failed")
+                        except Exception:
+                            pass
+                        rebuilt_sandbox_id = None
+                        try:
+                            self._router.finops.delete_resume_cost_record(tenant_id, resume_token)
+                        except Exception:
+                            pass
+                        raise
                     with self._router.store._lock:
-                        self._router.store._conn.execute(
-                            "UPDATE agent_sessions SET resume_restored = 1 WHERE session_id = ? AND state = ?",
-                            (session_id, SessionState.RESUMING.value),
+                        cur = self._router.store._conn.execute(
+                            """
+                            UPDATE agent_sessions
+                            SET resume_restored = 1
+                            WHERE session_id = ? AND tenant_id = ? AND state = ?
+                              AND resume_owner = ? AND resume_token = ?
+                            """,
+                            (
+                                session_id,
+                                tenant_id,
+                                SessionState.RESUMING.value,
+                                self._resume_owner,
+                                resume_token,
+                            ),
                         )
+                        still_resuming = cur.rowcount == 1
+                    if not still_resuming:
+                        try:
+                            self._router.terminate(rebuilt_sandbox_id, reason="session_closed_during_resume")
+                        except Exception:
+                            pass
+                        rebuilt_sandbox_id = None
+                        raise RuntimeError(f"Session '{session_id}' was closed during resume")
                     sess.sandbox_id = new_box.sandbox_id
                     sess.project_id = sess_project_id
                     sess.state = SessionState.ACTIVE
@@ -920,21 +974,66 @@ class SessionManager:
                     raise RuntimeError(f"Cannot resume session '{session_id}' with strategy={sess.pause_strategy}")
 
                 sess.last_activity_at = datetime.now(timezone.utc)
-                self._save_session(sess)
-            with self._router.store._lock:
-                self._router.store._conn.execute(
-                    """
-                    UPDATE agent_sessions
-                    SET resume_owner = NULL, resume_token = NULL, resume_started_at = NULL,
-                        resume_reservation_id = NULL, resume_sandbox_id = NULL, resume_restored = 0
-                    WHERE session_id = ?
-                    """,
-                    (session_id,),
-                )
+                # O-1: atomically transition RESUMING -> ACTIVE only if our resume claim still
+                # owns the session. If close_session() won concurrently, do not revive the
+                # session and terminate any sandbox created/woken by this lost resume.
+                cur_state = "unknown"
+                with self._router.store._lock:
+                    cur = self._router.store._conn.execute(
+                        """
+                        UPDATE agent_sessions
+                        SET state = ?, sandbox_id = ?, project_id = ?, last_activity_at = ?,
+                            resume_owner = NULL, resume_token = NULL, resume_started_at = NULL,
+                            resume_reservation_id = NULL, resume_sandbox_id = NULL, resume_restored = 0
+                        WHERE session_id = ? AND tenant_id = ? AND state = ?
+                          AND resume_owner = ? AND resume_token = ?
+                        """,
+                        (
+                            SessionState.ACTIVE.value,
+                            sess.sandbox_id,
+                            sess.project_id,
+                            sess.last_activity_at.isoformat(),
+                            session_id,
+                            tenant_id,
+                            SessionState.RESUMING.value,
+                            self._resume_owner,
+                            resume_token,
+                        ),
+                    )
+                    activated = cur.rowcount == 1
+                    if not activated:
+                        row = self._router.store._conn.execute(
+                            "SELECT state FROM agent_sessions WHERE session_id = ? AND tenant_id = ?",
+                            (session_id, tenant_id),
+                        ).fetchone()
+                        cur_state = str(row["state"]) if row else "unknown"
+                if not activated:
+                    lost_sbxs: List[str] = []
+                    if rebuilt_sandbox_id:
+                        lost_sbxs.append(rebuilt_sandbox_id)
+                    if sess.sandbox_id and sess.sandbox_id not in lost_sbxs:
+                        lost_sbxs.append(sess.sandbox_id)
+                    for sbx_id in lost_sbxs:
+                        try:
+                            self._router.terminate(sbx_id, reason="session_closed_during_resume")
+                        except Exception:
+                            pass
+                    rebuilt_sandbox_id = None
+                    raise RuntimeError(
+                        f"Session '{session_id}' changed to state '{cur_state}' during resume; resume aborted"
+                    )
+                rebuilt_sandbox_id = None
         except BaseException:
+            if rebuilt_sandbox_id:
+                try:
+                    self._router.terminate(rebuilt_sandbox_id, reason="session_resume_failed")
+                except Exception:
+                    pass
+                rebuilt_sandbox_id = None
             with self._router.store._lock:
-                # Failed attempt: back to paused. Keep resume_token only if this attempt was
-                # already charged, so a later retry is not charged twice.
+                # Failed attempt: back to paused ONLY if our resume claim still owns the row
+                # (never overwrite CLOSED). Keep resume_token only if this attempt was already
+                # charged, so a later retry is not charged twice.
                 self._router.store._conn.execute(
                     """
                     UPDATE agent_sessions
@@ -946,6 +1045,8 @@ class SessionManager:
                         resume_owner = NULL, resume_started_at = NULL, resume_reservation_id = NULL,
                         resume_sandbox_id = NULL, resume_restored = 0
                     WHERE session_id = ? AND tenant_id = ? AND state = ?
+                      AND COALESCE(resume_owner, '') = COALESCE(?, '')
+                      AND COALESCE(resume_token, '') = COALESCE(?, '')
                     """,
                     (
                         SessionState.PAUSED.value,
@@ -953,6 +1054,8 @@ class SessionManager:
                         session_id,
                         tenant_id,
                         SessionState.RESUMING.value,
+                        self._resume_owner,
+                        resume_token,
                     ),
                 )
             raise
@@ -1037,17 +1140,50 @@ class SessionManager:
         archive_workspace: bool = False,
     ) -> AgentSessionRecord:
         sess = self._require_tenant_session(session_id, tenant_id)
-        if sess.sandbox_id:
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        sbxs_to_terminate: List[str] = []
+        res_id_to_release: Optional[str] = None
+        # O-1: mark CLOSED and clear any in-flight resume claim atomically before terminating
+        # sandboxes so any concurrent resume_session() sees CLOSED and cannot revive the session.
+        with self._router.store._lock:
+            row = self._router.store._conn.execute(
+                "SELECT sandbox_id, resume_sandbox_id, resume_reservation_id FROM agent_sessions WHERE session_id = ? AND tenant_id = ?",
+                (session_id, tenant_id),
+            ).fetchone()
+            if row is not None:
+                for col in ("sandbox_id", "resume_sandbox_id"):
+                    val = row[col]
+                    if val and str(val) not in sbxs_to_terminate:
+                        sbxs_to_terminate.append(str(val))
+                if row["resume_reservation_id"]:
+                    res_id_to_release = str(row["resume_reservation_id"])
+            if sess.sandbox_id and sess.sandbox_id not in sbxs_to_terminate:
+                sbxs_to_terminate.append(sess.sandbox_id)
+            self._router.store._conn.execute(
+                """
+                UPDATE agent_sessions
+                SET state = ?, sandbox_id = NULL, closed_at = ?, last_activity_at = ?,
+                    resume_owner = NULL, resume_token = NULL, resume_started_at = NULL,
+                    resume_reservation_id = NULL, resume_sandbox_id = NULL, resume_restored = 0
+                WHERE session_id = ? AND tenant_id = ?
+                """,
+                (SessionState.CLOSED.value, now_iso, now_iso, session_id, tenant_id),
+            )
+        if res_id_to_release:
             try:
-                self._router.terminate(sess.sandbox_id, reason="session_closed")
+                self._router.finops.release_budget_reservation(res_id_to_release)
             except Exception:
                 pass
-            sess.sandbox_id = None
-        now = datetime.now(timezone.utc)
+        for sbx_id in sbxs_to_terminate:
+            try:
+                self._router.terminate(sbx_id, reason="session_closed")
+            except Exception:
+                pass
+        sess.sandbox_id = None
         sess.state = SessionState.CLOSED
         sess.closed_at = now
         sess.last_activity_at = now
-        self._save_session(sess)
         if archive_workspace:
             self.archive_workspace(sess.workspace_id, tenant_id=tenant_id)
         self._router.store.log_event(

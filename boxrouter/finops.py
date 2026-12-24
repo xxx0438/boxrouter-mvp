@@ -629,6 +629,55 @@ class FinOpsEngine:
             )
         return rec_id
 
+    def delete_resume_cost_record(
+        self,
+        tenant_id: str,
+        resume_token: str,
+        sandbox_id: Optional[str] = None,
+    ) -> int:
+        """Delete a cost record for an incomplete session resume attempt (O-2)."""
+        if not resume_token:
+            return 0
+        tag = f"{RESUME_COST_TAG_PREFIX}{resume_token}"
+        with self.store._lock:
+            if sandbox_id:
+                cur = self.store._conn.execute(
+                    "DELETE FROM finops_cost_records WHERE task_id = ? AND tenant_id = ? AND sandbox_id = ?",
+                    (tag, tenant_id, sandbox_id),
+                )
+            else:
+                cur = self.store._conn.execute(
+                    "DELETE FROM finops_cost_records WHERE task_id = ? AND tenant_id = ?",
+                    (tag, tenant_id),
+                )
+            return int(cur.rowcount or 0)
+
+    def _active_charged_resume_tag_locked(self, tenant_id: str) -> Optional[str]:
+        """Return the current sresume:<token> tag if this context is retrying an already-charged resume.
+
+        Verified against SQLite so a caller cannot spoof or reuse a token outside an active
+        RESUMING session that already wrote its cost record.
+        """
+        tag = current_resume_cost_tag()
+        if not tag or not tag.startswith(RESUME_COST_TAG_PREFIX):
+            return None
+        token = tag[len(RESUME_COST_TAG_PREFIX):]
+        if not token:
+            return None
+        sess_row = self.store._conn.execute(
+            "SELECT 1 FROM agent_sessions WHERE tenant_id = ? AND state = 'resuming' AND resume_token = ? LIMIT 1",
+            (tenant_id, token),
+        ).fetchone()
+        if sess_row is None:
+            return None
+        cost_row = self.store._conn.execute(
+            "SELECT 1 FROM finops_cost_records WHERE task_id = ? AND tenant_id = ? LIMIT 1",
+            (tag, tenant_id),
+        ).fetchone()
+        if cost_row is None:
+            return None
+        return tag
+
     # --- Provider Usage & Invoice Reconciliation ---
 
     def import_provider_usage(
@@ -945,6 +994,11 @@ class FinOpsEngine:
         # Note: AuthPrincipal currently binds only tenant_id, not project_id, so a caller
         # holding a tenant key can still submit under another project_id unless a tenant-wide
         # ('*') budget rule is also configured.
+        # T-1 tight budget edge: if this is an in-flight retry of a previously charged
+        # session resume (same sresume:<token>), exclude that already-paid cost record so
+        # the retry is not rejected for its own prior charge (record_execution_cost will
+        # deduplicate on the same task_id and will not write a second record).
+        exclude_cost_task_id = self._active_charged_resume_tag_locked(tenant_id)
         scope_cache: Dict[Tuple[str, str, str], Tuple[float, int, float, float, int]] = {}
 
         def _usage_for_scope(
@@ -963,6 +1017,10 @@ class FinOpsEngine:
             conc_clauses = ["tenant_id = ?", "state IN ('running', 'paused')"]
             conc_params: List[Any] = [tenant_id]
 
+            if exclude_cost_task_id:
+                cost_clauses.append("COALESCE(task_id, '') != ?")
+                cost_params_day.append(exclude_cost_task_id)
+                cost_params_month.append(exclude_cost_task_id)
             if exclude_reservation_id:
                 res_clauses.append("reservation_id != ?")
                 res_params.append(exclude_reservation_id)

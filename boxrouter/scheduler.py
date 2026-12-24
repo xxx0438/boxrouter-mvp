@@ -460,10 +460,73 @@ class DurableScheduler:
                 self._execute_claimed_task(t, worker_id=worker_id, use_warm_pool=True)
             return
 
-        total_est = round(sum(t.estimated_cost_usd for t in tasks), 6)
+        # U-2: verify/re-reserve budget for each task before submit_batch(). If a task was
+        # previously interrupted by BaseException, its submit_job reservation was released, so
+        # retrying must not bypass tenant/project daily limits.
+        allowed_tasks: List[TaskRecord] = []
+        active_res_ids: Dict[str, Optional[str]] = {}
+        for t in tasks:
+            t_res_id = f"bres_tsk_{t.task_id}"
+            b_res, b_res_id = self._router.finops.reserve_budget(
+                tenant_id=t.tenant_id,
+                estimated_cost_usd=t.estimated_cost_usd,
+                project_id=t.project_id,
+                agent_id=t.agent_id,
+                provider_id=t.provider_id,
+                duration_sec=300,
+                task_count=1,
+                gpu_hours=(300.0 / 3600.0) if t.gpu else 0.0,
+                concurrent_increment=0,
+                concurrent_count=0,
+                ttl_sec=330,
+                job_id=t.job_id,
+                transfer_reservation_id=t_res_id,
+                transfer_job_id=t.job_id,
+            )
+            if not b_res.allowed:
+                err_str = f"Budget exceeded ({b_res.action}): {'; '.join(b_res.reasons)}"
+                self._router.store.log_event(
+                    action="budget_rejected",
+                    tenant_id=t.tenant_id,
+                    job_id=t.job_id,
+                    provider_id=t.provider_id,
+                    status="denied",
+                    details={"action": b_res.action, "reasons": b_res.reasons, "task_id": t.task_id, "source": "batch_shard_execute"},
+                )
+                self._router.finops.release_budget_reservation(t_res_id)
+                self._router.store.complete_task(
+                    t.task_id,
+                    TaskStatus.FAILED,
+                    1,
+                    "",
+                    err_str,
+                    0.0,
+                    0.0,
+                    CostSource.RUNTIME_MEASURED,
+                    failure_category="budget_exceeded",
+                    final_error=err_str,
+                )
+                continue
+            allowed_tasks.append(t)
+            active_res_ids[t.task_id] = b_res_id
+
+        if not allowed_tasks:
+            return
+
+        def _release_task_res(task_id: str) -> None:
+            orig_id = f"bres_tsk_{task_id}"
+            act_id = active_res_ids.get(task_id)
+            if act_id and act_id != orig_id:
+                self._router.finops.release_budget_reservation(act_id)
+            self._router.finops.release_budget_reservation(orig_id)
+
+        total_est = round(sum(t.estimated_cost_usd for t in allowed_tasks), 6)
         lease_id = self._router.registry.reserve_capacity(head.provider_id, total_est, False)
         if not lease_id:
-            for t in tasks:
+            for t in allowed_tasks:
+                act_id = active_res_ids.get(t.task_id)
+                if act_id and act_id != f"bres_tsk_{t.task_id}":
+                    self._router.finops.release_budget_reservation(act_id)
                 self._requeue_for_capacity(t, "provider_quota_busy")
             return
 
@@ -480,19 +543,19 @@ class DurableScheduler:
             network_policy_version=head.network_policy_version,
             min_isolation=spec.effective_isolation(),
             allow_providers=[head.provider_id],
-            metadata={"job_id": head.job_id, "shard_id": head.shard_id, "batch_size": len(tasks)},
+            metadata={"job_id": head.job_id, "shard_id": head.shard_id, "batch_size": len(allowed_tasks)},
         )
         t_start = time.perf_counter()
         batch_sbx_id = f"batch_{head.shard_id}_{uuid.uuid4().hex[:6]}"
         try:
             now = datetime.now(timezone.utc)
             startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-            for t in tasks:
+            for t in allowed_tasks:
                 q_wait = max(0.0, round((now - t.created_at).total_seconds() * 1000.0, 2))
                 self._router.store.mark_task_running(t.task_id, batch_sbx_id, q_wait, startup_ms)
 
             adapter = self._router._adapters[head.provider_id]
-            commands = [t.command for t in tasks]
+            commands = [t.command for t in allowed_tasks]
             results = adapter.submit_batch(req, commands)
 
             total_runtime_sec = max(0.01, sum(r.duration_ms for r in results) / 1000.0)
@@ -501,9 +564,9 @@ class DurableScheduler:
                 * spec.pricing.batch_discount_multiplier,
                 6,
             )
-            per_task_cost = round(total_batch_cost / max(1, len(tasks)), 6)
+            per_task_cost = round(total_batch_cost / max(1, len(allowed_tasks)), 6)
 
-            for t, res in zip(tasks, results):
+            for t, res in zip(allowed_tasks, results):
                 runtime_sec = max(0.001, res.duration_ms / 1000.0)
                 self._router.finops.record_execution_cost(
                     tenant_id=t.tenant_id,
@@ -519,7 +582,7 @@ class DurableScheduler:
                     vcpu=t.vcpu,
                     gpu_hours=(runtime_sec / 3600.0) if t.gpu else 0.0,
                 )
-                self._router.finops.release_budget_reservation(f"bres_tsk_{t.task_id}")
+                _release_task_res(t.task_id)
                 self._finalize_task(
                     t,
                     batch_sbx_id,
@@ -533,8 +596,8 @@ class DurableScheduler:
                 )
         except Exception as exc:
             err_str = str(exc)
-            for t in tasks:
-                self._router.finops.release_budget_reservation(f"bres_tsk_{t.task_id}")
+            for t in allowed_tasks:
+                _release_task_res(t.task_id)
                 self._router.store.complete_task(
                     t.task_id,
                     TaskStatus.FAILED,
@@ -549,8 +612,8 @@ class DurableScheduler:
                 )
         except BaseException as exc:
             # T-2: release each task reservation but keep interrupted batch tasks retryable.
-            for t in tasks:
-                self._router.finops.release_budget_reservation(f"bres_tsk_{t.task_id}")
+            for t in allowed_tasks:
+                _release_task_res(t.task_id)
                 try:
                     self._requeue_interrupted_task(t.task_id, exc)
                 except Exception:
@@ -613,7 +676,7 @@ class DurableScheduler:
                         res = box.exec(task.command)
                         if res.exit_code == 124:
                             healthy = False
-                    except Exception:
+                    except BaseException:
                         healthy = False
                         raise
                     finally:
@@ -627,11 +690,51 @@ class DurableScheduler:
                     return
 
                 if task.invocation_mode == InvocationMode.BATCH_JOB and spec.capabilities.supports_batch_jobs:
+                    from boxrouter.finops import BudgetExceededError
+
                     lease_id = self._router.registry.reserve_capacity(task.provider_id, task.estimated_cost_usd, False)
                     if not lease_id:
                         self._requeue_for_capacity(task, "provider_quota_busy")
                         return
+                    active_batch_res_id: Optional[str] = None
                     try:
+                        # U-2: verify or re-reserve budget before submit_batch() so an interrupted
+                        # and requeued BATCH_JOB task cannot bypass tenant/project daily limits.
+                        b_res, active_batch_res_id = self._router.finops.reserve_budget(
+                            tenant_id=task.tenant_id,
+                            estimated_cost_usd=task.estimated_cost_usd,
+                            project_id=task.project_id,
+                            agent_id=task.agent_id,
+                            provider_id=task.provider_id,
+                            duration_sec=req.timeout_sec,
+                            task_count=1,
+                            gpu_hours=(req.timeout_sec / 3600.0) if task.gpu else 0.0,
+                            concurrent_increment=0,
+                            concurrent_count=0,
+                            ttl_sec=max(60, req.timeout_sec + 30),
+                            job_id=task.job_id,
+                            transfer_reservation_id=task_res_id,
+                            transfer_job_id=task.job_id,
+                        )
+                        if not b_res.allowed:
+                            self._router.store.log_event(
+                                action="budget_rejected",
+                                tenant_id=task.tenant_id,
+                                job_id=task.job_id,
+                                provider_id=task.provider_id,
+                                status="denied",
+                                details={
+                                    "action": b_res.action,
+                                    "reasons": b_res.reasons,
+                                    "task_id": task.task_id,
+                                    "source": "batch_task_execute",
+                                },
+                            )
+                            raise BudgetExceededError(
+                                f"Budget exceeded ({b_res.action}): {'; '.join(b_res.reasons)}",
+                                result=b_res,
+                                action=b_res.action,
+                            )
                         adapter = self._router._adapters[task.provider_id]
                         startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
                         self._router.store.mark_task_running(task.task_id, f"batch_{task.task_id}", queue_wait_ms, startup_ms)
@@ -656,8 +759,15 @@ class DurableScheduler:
                             vcpu=task.vcpu,
                             gpu_hours=(runtime_sec / 3600.0) if task.gpu else 0.0,
                         )
+                        if active_batch_res_id and active_batch_res_id != task_res_id:
+                            self._router.finops.release_budget_reservation(active_batch_res_id)
+                            active_batch_res_id = None
                         self._router.finops.release_budget_reservation(task_res_id)
                         self._finalize_task(task, f"batch_{task.task_id}", res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
+                    except BaseException:
+                        if active_batch_res_id and active_batch_res_id != task_res_id:
+                            self._router.finops.release_budget_reservation(active_batch_res_id)
+                        raise
                     finally:
                         self._router.registry.release_capacity(task.provider_id, task.estimated_cost_usd, 0.0, False, lease_id=lease_id)
                     return

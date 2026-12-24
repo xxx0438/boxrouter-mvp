@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from pydantic import Field
 
-from boxrouter.task_transfer import RESUME_COST_TAG_PREFIX, current_resume_cost_tag
+from boxrouter.task_transfer import RESUME_COST_TAG_PREFIX, current_resume_cost_tag, current_resume_reservation_job_id
 from boxrouter.models import CompatBaseModel, PricingSpec, ProviderTier, TaskType
 
 if TYPE_CHECKING:
@@ -1250,6 +1250,9 @@ class FinOpsEngine:
         place and its id returned instead of inserting a second row. The executing task
         therefore keeps holding exactly one slot while it runs.
         """
+        if job_id is None:
+            # N-1: tag reservations made inside a session resume so recovery can release them.
+            job_id = current_resume_reservation_job_id()
         now = _utc_now()
         now_iso = now.isoformat()
         exp_iso = (now + timedelta(seconds=max(10, ttl_sec))).isoformat()

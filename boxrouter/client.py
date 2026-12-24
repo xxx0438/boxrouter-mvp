@@ -31,7 +31,7 @@ from boxrouter.models import (
     TaskStatus,
 )
 from boxrouter.pool import WarmSandboxPool
-from boxrouter.task_transfer import bound_task_reservation
+from boxrouter.task_transfer import bound_task_reservation, planned_resume_sandbox_id
 from boxrouter.registry import ProviderRegistry
 from boxrouter.router import WorkloadAwareRouter
 from boxrouter.scheduler import DurableScheduler
@@ -496,7 +496,10 @@ class BoxRouter:
                 )
 
                 now = datetime.now(timezone.utc)
-                sandbox_id = f"sbx_{uuid.uuid4().hex[:12]}"
+                # N-1: a session resume pre-allocates the rebuilt sandbox id (persisted on the
+                # session row before spawn), so recovery can find it even if we die before
+                # the cost record is written.
+                sandbox_id = planned_resume_sandbox_id() or f"sbx_{uuid.uuid4().hex[:12]}"
                 if raw_secrets:
                     with self._lock:
                         self._sandbox_secrets[sandbox_id] = list(raw_secrets)

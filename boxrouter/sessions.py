@@ -18,7 +18,12 @@ from boxrouter.models import (
     WorkspaceState,
 )
 from boxrouter.security import redact_text
-from boxrouter.task_transfer import RESUME_COST_TAG_PREFIX, tag_resume_costs
+from boxrouter.task_transfer import (
+    RESUME_COST_TAG_PREFIX,
+    RESUME_RESERVATION_JOB_PREFIX,
+    bind_resume_session,
+    tag_resume_costs,
+)
 
 
 def _process_identity() -> str:
@@ -619,6 +624,30 @@ class SessionManager:
         )
         return sess
 
+    def _resume_claim_lost(self, session_id: str, tenant_id: str, resume_token: str) -> Optional[str]:
+        """Return the current session state if this resume attempt no longer owns the row (e.g. closed)."""
+        with self._router.store._lock:
+            row = self._router.store._conn.execute(
+                "SELECT state, resume_owner, resume_token FROM agent_sessions WHERE session_id = ? AND tenant_id = ?",
+                (session_id, tenant_id),
+            ).fetchone()
+        if row is None:
+            return "missing"
+        if (
+            str(row["state"]) == SessionState.RESUMING.value
+            and (row["resume_owner"] or "") == self._resume_owner
+            and (row["resume_token"] or "") == resume_token
+        ):
+            return None
+        return str(row["state"])
+
+    def _discard_aborted_resume_cost(self, tenant_id: str, resume_token: str) -> None:
+        """N-2/N-3: a resume interrupted by close_session did not complete; drop its resume charge."""
+        try:
+            self._router.finops.delete_resume_cost_record(tenant_id, resume_token)
+        except Exception:
+            pass
+
     def recover_abandoned_resumes(self, session_id: Optional[str] = None) -> int:
         """Recover sessions stuck in 'resuming' whose resume owner process no longer exists (T-1).
 
@@ -715,6 +744,15 @@ class SessionManager:
                     self._router.finops.release_budget_reservation(res_id)
                 except Exception:
                     pass
+            # N-1: release budget reservations left by the dead resume's spawn().
+            try:
+                with store._lock:
+                    store._conn.execute(
+                        "DELETE FROM finops_budget_reservations WHERE tenant_id = ? AND job_id = ?",
+                        (row["tenant_id"], f"{RESUME_RESERVATION_JOB_PREFIX}{sid}"),
+                    )
+            except Exception:
+                pass
             for orphan_sbx in orphan_sbxs:
                 # Rebuilt sandbox of an unfinished snapshot resume: do not leak it.
                 try:
@@ -899,8 +937,51 @@ class SessionManager:
                         template_version=sess.template_version,
                         allow_providers=[sess.provider_id],
                     )
-                    new_box = self._router.spawn(req, tenant_id=tenant_id)
+                    # N-1: persist the rebuilt sandbox id on the session row BEFORE spawn(), so a
+                    # crash inside spawn() (after the sandbox row is saved, before its cost
+                    # record) still lets recovery find and terminate the orphan.
+                    planned_sbx = f"sbx_{uuid.uuid4().hex[:12]}"
+                    with self._router.store._lock:
+                        cur = self._router.store._conn.execute(
+                            """
+                            UPDATE agent_sessions
+                            SET resume_sandbox_id = ?
+                            WHERE session_id = ? AND tenant_id = ? AND state = ?
+                              AND resume_owner = ? AND resume_token = ?
+                            """,
+                            (
+                                planned_sbx,
+                                session_id,
+                                tenant_id,
+                                SessionState.RESUMING.value,
+                                self._resume_owner,
+                                resume_token,
+                            ),
+                        )
+                        still_resuming = cur.rowcount == 1
+                    if not still_resuming:
+                        raise RuntimeError(f"Session '{session_id}' was closed during resume")
+                    with bind_resume_session(session_id, planned_sbx):
+                        new_box = self._router.spawn(req, tenant_id=tenant_id)
                     rebuilt_sandbox_id = new_box.sandbox_id
+                    if rebuilt_sandbox_id != planned_sbx:
+                        # Defensive: spawn did not honour the planned id; track the real one.
+                        with self._router.store._lock:
+                            self._router.store._conn.execute(
+                                """
+                                UPDATE agent_sessions SET resume_sandbox_id = ?
+                                WHERE session_id = ? AND tenant_id = ? AND state = ?
+                                  AND resume_owner = ? AND resume_token = ?
+                                """,
+                                (
+                                    rebuilt_sandbox_id,
+                                    session_id,
+                                    tenant_id,
+                                    SessionState.RESUMING.value,
+                                    self._resume_owner,
+                                    resume_token,
+                                ),
+                            )
                     with self._router.store._lock:
                         cur = self._router.store._conn.execute(
                             """
@@ -926,11 +1007,12 @@ class SessionManager:
                         except Exception:
                             pass
                         rebuilt_sandbox_id = None
+                        self._discard_aborted_resume_cost(tenant_id, resume_token)
                         raise RuntimeError(f"Session '{session_id}' was closed during resume")
                     adapter = self._router._adapters[sess.provider_id]
                     try:
                         adapter.restore_snapshot(new_box.record.provider_sandbox_id, snap.provider_snapshot_id)
-                    except BaseException:
+                    except BaseException as restore_exc:
                         # O-2: terminate the rebuilt sandbox and remove the incomplete resume's
                         # cost record so failed restores neither leak sandboxes nor leave charges.
                         try:
@@ -942,6 +1024,14 @@ class SessionManager:
                             self._router.finops.delete_resume_cost_record(tenant_id, resume_token)
                         except Exception:
                             pass
+                        # N-2: if close_session() terminated the rebuilt sandbox meanwhile, the
+                        # adapter error is really "closed during resume"; report it like the
+                        # other close windows.
+                        lost_state = self._resume_claim_lost(session_id, tenant_id, resume_token)
+                        if lost_state is not None and isinstance(restore_exc, Exception):
+                            raise RuntimeError(
+                                f"Session '{session_id}' changed to state '{lost_state}' during resume; resume aborted"
+                            ) from None
                         raise
                     with self._router.store._lock:
                         cur = self._router.store._conn.execute(
@@ -966,6 +1056,7 @@ class SessionManager:
                         except Exception:
                             pass
                         rebuilt_sandbox_id = None
+                        self._discard_aborted_resume_cost(tenant_id, resume_token)
                         raise RuntimeError(f"Session '{session_id}' was closed during resume")
                     sess.sandbox_id = new_box.sandbox_id
                     sess.project_id = sess_project_id
@@ -1019,11 +1110,13 @@ class SessionManager:
                         except Exception:
                             pass
                     rebuilt_sandbox_id = None
+                    if cur_state == SessionState.CLOSED.value:
+                        self._discard_aborted_resume_cost(tenant_id, resume_token)
                     raise RuntimeError(
                         f"Session '{session_id}' changed to state '{cur_state}' during resume; resume aborted"
                     )
                 rebuilt_sandbox_id = None
-        except BaseException:
+        except BaseException as exc:
             if rebuilt_sandbox_id:
                 try:
                     self._router.terminate(rebuilt_sandbox_id, reason="session_resume_failed")
@@ -1058,6 +1151,18 @@ class SessionManager:
                         resume_token,
                     ),
                 )
+                st = self._router.store._conn.execute(
+                    "SELECT state FROM agent_sessions WHERE session_id = ? AND tenant_id = ?",
+                    (session_id, tenant_id),
+                ).fetchone()
+                closed_now = st is not None and str(st["state"]) == SessionState.CLOSED.value
+            if closed_now and not isinstance(exc, RuntimeError):
+                # N-3: native resume (or spawn) failed because close_session() interrupted it.
+                self._discard_aborted_resume_cost(tenant_id, resume_token)
+                if isinstance(exc, Exception):
+                    raise RuntimeError(
+                        f"Session '{session_id}' changed to state 'closed' during resume; resume aborted"
+                    ) from None
             raise
         self._router.store.log_event(
             action="session_resumed",

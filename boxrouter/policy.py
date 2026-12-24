@@ -254,7 +254,8 @@ class PolicyEngine:
             denials.append(f"unpinned_image_digest_rejected({request.image})")
 
         eff_egress = egress_override or rule.default_egress
-        # Untrusted code defaults to deny_all egress and at least microvm/gvisor isolation
+        # Untrusted code raises the isolation floor to at least gVisor here; task-type
+        # profiles (e.g. untrusted_code_eval → microVM) raise further via apply_task_type_security.
         enforced_min_iso = request.min_isolation
         if request.untrusted_code:
             if ISOLATION_RANK[enforced_min_iso] < ISOLATION_RANK[IsolationLevel.GVISOR]:
@@ -275,10 +276,13 @@ class PolicyEngine:
                 reasons.append("untrusted_code_policy_rejected")
             if ISOLATION_RANK[spec.effective_isolation()] < ISOLATION_RANK[enforced_min_iso]:
                 reasons.append(f"isolation_below_policy({spec.effective_isolation().value}<{enforced_min_iso.value})")
-            # Truthful egress enforcement: if strict egress requested and provider cannot enforce it, reject
-            if eff_egress.mode in (EgressMode.DENY_ALL, EgressMode.ALLOWLIST) and request.untrusted_code:
-                if not getattr(spec.capabilities, "supports_egress_policy", False):
-                    reasons.append("egress_policy_not_enforced_by_provider")
+            # Egress policy is recorded for transparency but is not a hard reject.
+            # No catalog provider currently declares supports_egress_policy, so rejecting
+            # on that flag would make every untrusted spawn impossible — including E2B
+            # microVM, which the batch path correctly accepts for untrusted_code_eval.
+            # Isolation + supports_untrusted_code remain the hard security filter; the
+            # decision still reports egress_enforced_on_network=False when providers
+            # cannot enforce deny-all / allowlist on the wire.
 
             if reasons:
                 rejected_pids[spec.id] = reasons

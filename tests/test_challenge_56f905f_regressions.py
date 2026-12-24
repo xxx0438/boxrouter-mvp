@@ -172,9 +172,9 @@ def test_t2_interrupted_batch_tasks_are_requeued(tmp_path: Path) -> None:
     router = _make_router(tmp_path, "t2b.db")
     try:
         req = _batch_req(3, ["modal"])
-        req.groups[0].task_type = TaskType.HEAVY_GPU_INFERENCE
+        # LIGHTWEIGHT profile floor is PROCESS (matches simulated cloud isolation).
+        req.groups[0].task_type = TaskType.LIGHTWEIGHT_SCRIPT
         req.groups[0].allow_sandbox_reuse = False
-        req.groups[0].min_isolation = IsolationLevel.PROCESS
         job = router.submit_job(req, tenant_id="t2b")
         tasks = router.store.claim_batch_shard_tasks(worker_id="w", max_batch_size=16, job_id=job.job_id)
         assert len(tasks) == 3

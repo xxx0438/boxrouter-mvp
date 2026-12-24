@@ -105,17 +105,17 @@ class DurableScheduler:
         # Enforce persisted tenant policy on every task group BEFORE planning/enqueuing.
         # The policy probe keeps the caller's explicit min_isolation (or PROCESS) so
         # tenant size / allow-list checks are not confused with the task-profile floor.
-        # Afterward, group.min_isolation is raised to at least the profile floor used by
-        # plan_batch — never weakened to PROCESS — so untrusted / high-isolation work
-        # cannot be queued on a provider planning would leave unallocated.
+        # The effective floor is max(caller min_isolation, profile floor): a caller may
+        # raise the floor, never lower it. Untrusted_code_eval therefore stays at microVM
+        # even when the request sets process/container/gvisor.
         from boxrouter.finops import BudgetExceededError, OverBudgetAction
-        from boxrouter.batch_optimizer import TASK_PROFILES
+        from boxrouter.batch_optimizer import TASK_PROFILES, raise_isolation_floor
         from boxrouter.models import ISOLATION_RANK
 
         enforced_request = request.model_copy(deep=True)
         for group in enforced_request.groups:
             prof = TASK_PROFILES[group.task_type]
-            profile_min = group.min_isolation if group.min_isolation is not None else prof.min_isolation
+            profile_min = raise_isolation_floor(prof.min_isolation, group.min_isolation)
             probe_min = group.min_isolation if group.min_isolation is not None else IsolationLevel.PROCESS
             group_req = SandboxRequest(
                 task_type=group.task_type,
@@ -282,7 +282,7 @@ class DurableScheduler:
                     grp.vcpu = 1
                     grp.ram_gb = min(grp.ram_gb or 1.0, 0.5)
                     grp.gpu = None
-                    profile_min = grp.min_isolation if grp.min_isolation is not None else prof.min_isolation
+                    profile_min = raise_isolation_floor(prof.min_isolation, grp.min_isolation)
                     probe_min = grp.min_isolation if grp.min_isolation is not None else IsolationLevel.PROCESS
                     dg_group_req = SandboxRequest(
                         task_type=grp.task_type,
@@ -430,6 +430,7 @@ class DurableScheduler:
         return BatchExecutionResult(
             job_id=job.job_id,
             plan=job.plan,
+            unallocated_calls=int(job.plan.unallocated_calls or 0),
             executed_commands=job.succeeded_tasks + job.failed_tasks,
             succeeded_commands=job.succeeded_tasks,
             failed_commands=job.failed_tasks,
@@ -915,16 +916,22 @@ class DurableScheduler:
     def _warm_pool_packing(self, task: TaskRecord) -> tuple[int, int]:
         """Shard call_count and calls_per_reused_sandbox from the job plan.
 
-        Recovers the packing the planner used so recorded warm-pool cost matches
-        estimated cost when runtime equals planned active time.
+        Uses the pack size stored on the shard. sandboxes_needed is capped by
+        max_concurrent for capacity accounting and must not be used to recover
+        packing (that misprices shards above provider concurrency).
         """
         import math
+
+        from boxrouter.models import InvocationMode
 
         job = self._router.store.get_job(task.job_id)
         if job is not None and job.plan is not None:
             for sh in job.plan.shards:
                 if sh.shard_id == task.shard_id:
                     n = max(1, int(sh.call_count))
+                    stored = int(getattr(sh, "calls_per_reused_sandbox", 0) or 0)
+                    if sh.invocation_mode == InvocationMode.WARM_POOL_REUSE and stored >= 1:
+                        return n, stored
                     boxes = max(1, int(sh.sandboxes_needed))
                     pack = max(1, int(math.ceil(n / boxes)))
                     return n, pack

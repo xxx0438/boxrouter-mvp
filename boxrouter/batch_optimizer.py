@@ -98,6 +98,36 @@ TASK_PROFILES: Dict[TaskType, TaskRightSizeProfile] = {
 }
 
 
+
+def raise_isolation_floor(
+    profile_floor: IsolationLevel, caller_min: Optional[IsolationLevel]
+) -> IsolationLevel:
+    """Effective isolation floor: caller may raise the profile floor, never lower it."""
+    if caller_min is None:
+        return profile_floor
+    if ISOLATION_RANK[caller_min] >= ISOLATION_RANK[profile_floor]:
+        return caller_min
+    return profile_floor
+
+
+def apply_task_type_security(request: "SandboxRequest") -> "SandboxRequest":
+    """Align direct spawn / warm-pool acquire with the batch security profile.
+
+    When task_type is set, raise min_isolation to at least the profile floor and
+    treat untrusted_code_eval as untrusted even if untrusted_code was left False.
+    """
+    if request.task_type is None:
+        return request
+    prof = TASK_PROFILES.get(request.task_type)
+    if prof is None:
+        return request
+    out = request.model_copy(deep=True)
+    if prof.untrusted_code:
+        out.untrusted_code = True
+    out.min_isolation = raise_isolation_floor(prof.min_isolation, out.min_isolation)
+    return out
+
+
 def sourced_batch_discount(spec: ProviderSpec) -> float:
     """Batch-job discount, only if provider_capabilities.yaml records one with sources."""
     billing = (spec.execution_profile or {}).get("billing", {}) or {}
@@ -319,6 +349,7 @@ class BatchCostOptimizer:
                             invocation_mode=mode,
                             call_count=take,
                             sandboxes_needed=min(boxes_used, spec.limits.max_concurrent),
+                            calls_per_reused_sandbox=(group.calls_per_reused_sandbox if mode == InvocationMode.WARM_POOL_REUSE else 1),
                             assigned_vcpu=vcpu,
                             assigned_ram_gb=ram_gb,
                             assigned_gpu=gpu,
@@ -389,6 +420,7 @@ class BatchCostOptimizer:
                             invocation_mode=mode,
                             call_count=take,
                             sandboxes_needed=min(boxes_used, spec.limits.max_concurrent),
+                            calls_per_reused_sandbox=(group.calls_per_reused_sandbox if mode == InvocationMode.WARM_POOL_REUSE else 1),
                             assigned_vcpu=vcpu,
                             assigned_ram_gb=ram_gb,
                             assigned_gpu=gpu,
@@ -460,6 +492,7 @@ class BatchCostOptimizer:
                             invocation_mode=mode,
                             call_count=take,
                             sandboxes_needed=bounded_boxes,
+                            calls_per_reused_sandbox=(group.calls_per_reused_sandbox if mode == InvocationMode.WARM_POOL_REUSE else 1),
                             assigned_vcpu=vcpu,
                             assigned_ram_gb=ram_gb,
                             assigned_gpu=gpu,
@@ -504,7 +537,8 @@ class BatchCostOptimizer:
         vcpu = group.vcpu if group.vcpu is not None else prof.vcpu
         ram_gb = group.ram_gb if group.ram_gb is not None else prof.ram_gb
         gpu = group.gpu if group.gpu is not None else prof.gpu
-        min_iso = group.min_isolation if group.min_isolation is not None else prof.min_isolation
+        # Caller min_isolation may raise the profile floor; it must not lower it.
+        min_iso = raise_isolation_floor(prof.min_isolation, group.min_isolation)
         allow_reuse = group.allow_sandbox_reuse if group.allow_sandbox_reuse is not None else prof.allow_reuse
         return vcpu, ram_gb, gpu, min_iso, allow_reuse, prof.untrusted_code, prof.preferred_modes
 

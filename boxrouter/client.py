@@ -283,6 +283,12 @@ class BoxRouter:
         _task_reservation_id = _bound[0] if _bound else None
         _task_job_id = _bound[1] if _bound else None
 
+        # Align with batch security: task_type=untrusted_code_eval implies untrusted
+        # and the profile isolation floor (caller may raise, not lower).
+        from boxrouter.batch_optimizer import apply_task_type_security
+
+        req = apply_task_type_security(req)
+
         # 1. Enforce persisted tenant policy BEFORE routing, capacity reservation, or execution
         policy_dec = self.policy.enforce(tenant_id=tenant_id, request=req)
         effective_req = req.model_copy(deep=True)

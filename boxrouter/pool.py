@@ -133,6 +133,11 @@ class WarmSandboxPool:
         from boxrouter.finops import BudgetExceededError, OverBudgetAction
         from boxrouter.policy import PolicyViolationError
 
+        # Align with batch security before policy / pool checkout.
+        from boxrouter.batch_optimizer import apply_task_type_security
+
+        request = apply_task_type_security(request)
+
         # Enforce persisted tenant policy BEFORE checking out any pooled sandbox
         policy_req = request.model_copy(deep=True)
         if provider_id is not None:

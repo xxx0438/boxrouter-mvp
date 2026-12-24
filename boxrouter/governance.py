@@ -961,19 +961,23 @@ class GovernanceStore:
         )
         cancelled = cmap.get(TaskStatus.CANCELLED.value, 0)
 
+        plan = BatchPlan.model_validate_json(row["plan_json"]) if row["plan_json"] else None
+        unallocated = int(plan.unallocated_calls) if plan is not None else 0
+
         status = JobStatus(row["status"])
         if status != JobStatus.CANCELLED:
-            if queued == 0 and running == 0 and row["total_tasks"] > 0:
-                if failed == 0 and cancelled == 0:
+            if queued == 0 and running == 0 and (row["total_tasks"] > 0 or unallocated > 0):
+                if failed == 0 and cancelled == 0 and unallocated == 0 and succeeded > 0:
                     status = JobStatus.SUCCEEDED
-                elif succeeded == 0 and failed > 0:
+                elif succeeded == 0 and failed > 0 and unallocated == 0:
+                    status = JobStatus.FAILED
+                elif succeeded == 0 and failed == 0 and cancelled == 0 and unallocated > 0:
                     status = JobStatus.FAILED
                 else:
+                    # Mixed outcomes, or some calls left unallocated while others ran.
                     status = JobStatus.PARTIAL
             elif running > 0:
                 status = JobStatus.RUNNING
-
-        plan = BatchPlan.model_validate_json(row["plan_json"]) if row["plan_json"] else None
         return JobRecord(
             job_id=row["job_id"],
             tenant_id=row["tenant_id"],

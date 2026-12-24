@@ -418,6 +418,9 @@ class BatchSplitShard(CompatBaseModel):
     invocation_mode: InvocationMode
     call_count: int
     sandboxes_needed: int
+    # Packing used for warm_pool_reuse cost. Stored separately from
+    # sandboxes_needed, which is capped by max_concurrent for capacity.
+    calls_per_reused_sandbox: int = 1
     assigned_vcpu: int
     assigned_ram_gb: float
     assigned_gpu: Optional[str] = None
@@ -444,6 +447,7 @@ class BatchPlan(CompatBaseModel):
 class BatchExecutionResult(CompatBaseModel):
     job_id: Optional[str] = None
     plan: BatchPlan
+    unallocated_calls: int = 0
     executed_commands: int = 0
     succeeded_commands: int = 0
     failed_commands: int = 0

@@ -73,14 +73,13 @@ def _batch_job_req(count: int, provider: str = "modal") -> BatchRequest:
             BatchTaskGroup(
                 group_id="g1",
                 count=count,
-                task_type=TaskType.HEAVY_GPU_INFERENCE,
+                # LIGHTWEIGHT profile floor is PROCESS, which matches simulated cloud
+                # effective_isolation. Do not pin a lower floor on a higher profile.
+                task_type=TaskType.LIGHTWEIGHT_SCRIPT,
                 avg_active_sec=2,
                 avg_idle_sec=0,
                 vcpu=1,
                 ram_gb=0.5,
-                # Simulated cloud reports PROCESS isolation; pin the floor so these
-                # adapter-retry tests can run without live provider credentials.
-                min_isolation=IsolationLevel.PROCESS,
                 allow_sandbox_reuse=False,
                 commands=[f"echo task_{i}" for i in range(count)],
                 allow_providers=[provider],

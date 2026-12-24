@@ -315,6 +315,11 @@ class TestMcpStandards(unittest.TestCase):
                 r_ok.close()
 
     def test_run_in_sandbox_env_vars_timeout_files_and_return_files(self) -> None:
+        # Exercises command execution features with explicit untrusted_code=false,
+        # which is honored only under an operator-configured unrestricted egress policy.
+        self.router.policy.set_tenant_policy(
+            "default", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
         resp = self.mcp.handle_request({
             "jsonrpc": "2.0",
             "id": 30,
@@ -421,7 +426,9 @@ class TestMcpStandards(unittest.TestCase):
             },
         })
         self.assertFalse(er["result"]["isError"])
-        self.assertEqual(er["result"]["structuredContent"]["selected_provider"], "local_process")
+        # explain_route defaults to untrusted like run_in_sandbox, so under the
+        # default deny_all egress it does not show local_process (execution is refused).
+        self.assertIsNone(er["result"]["structuredContent"]["selected_provider"])
 
     def _advertised_output_schemas(self) -> dict:
         resp = self.mcp.handle_request({"jsonrpc": "2.0", "id": 70, "method": "tools/list"})
@@ -471,6 +478,11 @@ class TestMcpStandards(unittest.TestCase):
             }),
         ]
         covered = set()
+        # Successful run_in_sandbox output is produced with explicit untrusted_code=false,
+        # honored only under an operator-configured unrestricted egress policy.
+        self.router.policy.set_tenant_policy(
+            "default", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
         with patch.dict(os.environ, {"E2B_API_KEY": "live_test_key"}):
             for idx, (name, arguments) in enumerate(cases):
                 with self.subTest(tool=name, arguments=arguments):

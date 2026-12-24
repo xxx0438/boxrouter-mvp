@@ -340,9 +340,12 @@ def test_mcp_explain_route_untrusted_matches_library(tmp_path, restricted, extra
             assert mcp_dec["selected_provider"] is None
             assert mcp_dec["selected_provider"] == lib_dec["selected_provider"]
 
-            # Trusted advisory still selects a provider under restricted egress
-            trusted_dec = srv._dispatch_tool("explain_route", {})
-            assert trusted_dec["selected_provider"] is not None
+            # MCP explain_route now defaults to untrusted like run_in_sandbox, and a
+            # caller-supplied false is not trusted under restricted egress, so the
+            # dry run shows no provider, matching the refused execution.
+            for advisory_args in ({}, {"untrusted_code": False}):
+                closed_dec = srv._dispatch_tool("explain_route", dict(advisory_args))
+                assert closed_dec["selected_provider"] is None
 
             # Under unrestricted, untrusted advisory matches library and selects a provider
             _set_egress(r, EgressMode.UNRESTRICTED)

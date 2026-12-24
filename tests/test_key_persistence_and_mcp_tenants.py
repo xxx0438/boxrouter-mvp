@@ -125,6 +125,16 @@ class TestMcpTenantScope(unittest.TestCase):
         for k in ("BOXROUTER_ENV", "BOXROUTER_ENVIRONMENT"):
             os.environ.pop(k, None)
         self.router = BoxRouter(allow_simulated_cloud=True, enable_ttl_reaper=False)
+        # These tests check tenant scoping of executed sandboxes. Under the default
+        # deny_all egress MCP commands are refused, so the tenants use an
+        # operator-configured unrestricted egress policy where explicit
+        # untrusted_code=false runs as trusted.
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        for tenant in ("default", "tenant_a", "tenant_b", "ops"):
+            self.router.policy.set_tenant_policy(
+                tenant, TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+            )
 
     def tearDown(self):
         self.router.close()

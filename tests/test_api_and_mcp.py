@@ -77,9 +77,31 @@ class TestApiAndMcp(unittest.TestCase):
         tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
         self.assertIn("run_in_sandbox", tool_names)
 
-        call_resp = mcp.handle_request({
+        # Under the default deny_all egress, untrusted_code=false from the MCP caller
+        # is not treated as trusted, so the command is refused.
+        denied_resp = mcp.handle_request({
             "jsonrpc": "2.0",
             "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "run_in_sandbox",
+                "arguments": {"command": "echo mcp_ok", "untrusted_code": False},
+            },
+        })
+        self.assertTrue(denied_resp["result"]["isError"])
+        self.assertIn("no_provider_satisfies_security_policy", denied_resp["result"]["content"][0]["text"])
+        self.assertEqual(self.router.list_sandboxes(), [])
+
+        # With an operator-configured unrestricted egress policy, explicit
+        # untrusted_code=false still runs as trusted.
+        from boxrouter.policy import EgressMode, EgressPolicy, TenantPolicyRule
+
+        self.router.policy.set_tenant_policy(
+            "default", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
+        call_resp = mcp.handle_request({
+            "jsonrpc": "2.0",
+            "id": 4,
             "method": "tools/call",
             "params": {
                 "name": "run_in_sandbox",

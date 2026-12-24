@@ -153,8 +153,8 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 },
                 "untrusted_code": {
                     "type": "boolean",
-                    "default": False,
-                    "description": "Whether the workload executes untrusted code (requires non-local isolation and provider-enforced egress under restricted egress policies).",
+                    "default": True,
+                    "description": "Whether the workload executes untrusted code (requires non-local isolation and provider-enforced egress under restricted egress policies). Defaults to true, matching run_in_sandbox; under restricted tenant egress (deny_all / allowlist) false is treated as untrusted, so the dry run matches execution.",
                 },
                 "tenant_id": {
                     "type": "string",
@@ -387,7 +387,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "run_in_sandbox",
         "title": "Run Command in Sandbox",
-        "description": "Spawn an ephemeral sandbox on the optimal provider, upload optional files, run a shell command, optionally read back generated files, and auto-terminate. Defaults to untrusted_code=true (fail-closed); pass untrusted_code=false explicitly only for trusted commands.",
+        "description": "Spawn an ephemeral sandbox on the optimal provider, upload optional files, run a shell command, optionally read back generated files, and auto-terminate. Commands are treated as untrusted code (fail-closed) unless the tenant egress policy is unrestricted; under restricted egress (deny_all / allowlist) untrusted_code=false from the caller does not make the command trusted, and it is rejected if no provider enforces the egress policy.",
         "annotations": {
             "title": "Run Command in Sandbox",
             "readOnlyHint": False,
@@ -402,7 +402,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "untrusted_code": {
                     "type": "boolean",
                     "default": True,
-                    "description": "Treat command as untrusted code (defaults to true for fail-closed MCP execution; rejected if no provider enforces required isolation and egress policy). Set to false explicitly only for trusted commands.",
+                    "description": "Treat command as untrusted code (defaults to true for fail-closed MCP execution; rejected if no provider enforces required isolation and egress policy). Under restricted tenant egress (deny_all / allowlist), false is ignored and the command is still treated as untrusted; false is honored only when the tenant egress policy is unrestricted.",
                 },
                 "task_type": {
                     "type": "string",
@@ -795,6 +795,23 @@ class BoxRouterMCPServer:
             return output, {"providers": output, "count": len(output)}
         return output, output
 
+    def _mcp_treat_as_untrusted(self, tenant_id: str, caller_untrusted: bool) -> bool:
+        """Effective untrusted flag for MCP tool calls.
+
+        The MCP caller supplies untrusted_code, so a caller-supplied false is not
+        evidence that the command is trusted. Under restricted tenant egress
+        (deny_all / allowlist) the call is treated as untrusted whatever the
+        caller sent, so it can only run on a provider that enforces the egress
+        policy. Under an operator-configured unrestricted egress policy the
+        caller's value is kept.
+        """
+        if caller_untrusted:
+            return True
+        from boxrouter.policy import EgressMode
+
+        mode = self.router.policy.get_tenant_policy(tenant_id).default_egress.mode
+        return mode in (EgressMode.DENY_ALL, EgressMode.ALLOWLIST)
+
     def _dispatch_tool(self, name: str, args: Dict[str, Any], principal: Optional[AuthPrincipal] = None) -> Any:
         tenant_id = self._resolve_tenant(args, principal)
 
@@ -815,7 +832,7 @@ class BoxRouterMCPServer:
                 privacy_zone=_parse_enum(PrivacyZone, args.get("privacy_zone", "public_cloud"), "privacy_zone"),
                 required_capabilities=list(args.get("required_capabilities", [])),
                 task_type=_parse_enum(TaskType, raw_task_type, "task_type") if raw_task_type else None,
-                untrusted_code=bool(args.get("untrusted_code", False)),
+                untrusted_code=self._mcp_treat_as_untrusted(tenant_id, bool(args.get("untrusted_code", True))),
             )
             return self.router.explain_route(req, tenant_id=tenant_id).model_dump(mode="json")
 
@@ -837,11 +854,14 @@ class BoxRouterMCPServer:
 
             raw_task_type = args.get("task_type")
             # Fail-closed default: MCP agent commands are treated as untrusted unless
-            # the caller explicitly passes untrusted_code=False (and task_type is not
-            # untrusted_code_eval, which apply_task_type_security enforces regardless).
+            # the caller explicitly passes untrusted_code=False. Under restricted tenant
+            # egress (deny_all / allowlist) that false is ignored, because the caller
+            # chooses it (task_type untrusted_code_eval is enforced regardless by
+            # apply_task_type_security).
             raw_untrusted = args.get("untrusted_code", True)
             if not isinstance(raw_untrusted, bool):
                 raise ValueError("Invalid untrusted_code: expected a boolean")
+            raw_untrusted = self._mcp_treat_as_untrusted(tenant_id, raw_untrusted)
 
             timeout_sec = int(args.get("timeout_sec", 120))
             if timeout_sec < 1 or timeout_sec > 86400:

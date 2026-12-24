@@ -334,13 +334,22 @@ def create_app(
     def pool_status(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
         return app.state.router.warm_pool.stats(tenant_id=principal.tenant_id)
 
+    def _sanitize_request_metadata(req: Optional[SandboxRequest]) -> Optional[SandboxRequest]:
+        if req is None or not isinstance(req.metadata, dict):
+            return req
+        if not any(str(k).startswith("_") for k in req.metadata):
+            return req
+        cleaned = req.model_copy(deep=True)
+        cleaned.metadata = {k: v for k, v in req.metadata.items() if not str(k).startswith("_")}
+        return cleaned
+
     @app.post("/v1/pool/prewarm")
     def pool_prewarm(
         payload: PrewarmPayload, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
         try:
             ids = app.state.router.warm_pool.prewarm(
-                payload.request, count=payload.count, tenant_id=principal.tenant_id
+                _sanitize_request_metadata(payload.request), count=payload.count, tenant_id=principal.tenant_id
             )
             return {
                 "tenant_id": principal.tenant_id,
@@ -454,7 +463,7 @@ def create_app(
         req: SandboxRequest, principal: AuthPrincipal = Depends(require_principal)
     ) -> Dict[str, Any]:
         try:
-            session = app.state.router.spawn(req, tenant_id=principal.tenant_id)
+            session = app.state.router.spawn(_sanitize_request_metadata(req), tenant_id=principal.tenant_id)
             return session.record.model_dump(mode="json")
         except PolicyViolationError as exc:
             raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
@@ -599,7 +608,7 @@ def create_app(
             sess = app.state.router.sessions.create_session(
                 tenant_id=principal.tenant_id,
                 workspace_id=payload.workspace_id,
-                request=payload.request,
+                request=_sanitize_request_metadata(payload.request),
                 max_idle_sec=payload.max_idle_sec,
                 max_duration_sec=payload.max_duration_sec,
             )

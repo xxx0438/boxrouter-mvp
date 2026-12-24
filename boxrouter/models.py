@@ -433,6 +433,8 @@ class BatchExecutionResult(CompatBaseModel):
 class JobRecord(CompatBaseModel):
     job_id: str
     tenant_id: str = "default"
+    project_id: str = "default"
+    agent_id: str = "default"
     trace_id: str = ""
     idempotency_key: Optional[str] = None
     delivery_semantics: str = "at_least_once"
@@ -455,6 +457,8 @@ class TaskRecord(CompatBaseModel):
     task_id: str
     job_id: str
     tenant_id: str = "default"
+    project_id: str = "default"
+    agent_id: str = "default"
     workspace_id: str = "default"
     template_version: str = "v1"
     network_policy_version: str = "default"
@@ -576,6 +580,7 @@ class WorkspaceState(str, Enum):
 class SessionState(str, Enum):
     ACTIVE = "active"
     PAUSED = "paused"
+    RESUMING = "resuming"
     CLOSED = "closed"
     EXPIRED = "expired"
 
@@ -603,6 +608,8 @@ class WorkspaceRecord(CompatBaseModel):
 class AgentSessionRecord(CompatBaseModel):
     session_id: str
     tenant_id: str
+    project_id: str = "default"
+    agent_id: str = "default"
     workspace_id: str
     provider_id: str
     sandbox_id: Optional[str] = None

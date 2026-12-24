@@ -161,6 +161,8 @@ class GovernanceStore:
                 CREATE TABLE IF NOT EXISTS jobs (
                     job_id TEXT PRIMARY KEY,
                     tenant_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL DEFAULT 'default',
+                    agent_id TEXT NOT NULL DEFAULT 'default',
                     trace_id TEXT NOT NULL,
                     idempotency_key TEXT,
                     status TEXT NOT NULL,
@@ -179,6 +181,8 @@ class GovernanceStore:
                     task_id TEXT PRIMARY KEY,
                     job_id TEXT NOT NULL,
                     tenant_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL DEFAULT 'default',
+                    agent_id TEXT NOT NULL DEFAULT 'default',
                     workspace_id TEXT NOT NULL DEFAULT 'default',
                     template_version TEXT NOT NULL DEFAULT 'v1',
                     network_policy_version TEXT NOT NULL DEFAULT 'default',
@@ -320,6 +324,10 @@ class GovernanceStore:
             ("pool_entries", "owner_worker_id", "TEXT"),
             ("pool_entries", "owner_epoch", "INTEGER NOT NULL DEFAULT 1"),
             ("worker_heartbeats", "provider_tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("jobs", "project_id", "TEXT NOT NULL DEFAULT 'default'"),
+            ("jobs", "agent_id", "TEXT NOT NULL DEFAULT 'default'"),
+            ("tasks", "project_id", "TEXT NOT NULL DEFAULT 'default'"),
+            ("tasks", "agent_id", "TEXT NOT NULL DEFAULT 'default'"),
         ]
         self._conn.execute(
             """
@@ -863,14 +871,16 @@ class GovernanceStore:
                 self._conn.execute(
                     """
                     INSERT INTO jobs (
-                        job_id, tenant_id, trace_id, idempotency_key, status,
+                        job_id, tenant_id, project_id, agent_id, trace_id, idempotency_key, status,
                         total_tasks, estimated_cost_usd, measured_cost_usd,
                         created_at, deadline_at, completed_at, plan_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         job.job_id,
                         job.tenant_id,
+                        job.project_id,
+                        job.agent_id,
                         job.trace_id,
                         job.idempotency_key,
                         job.status.value,
@@ -886,12 +896,12 @@ class GovernanceStore:
                 self._conn.executemany(
                     """
                     INSERT INTO tasks (
-                        task_id, job_id, tenant_id, workspace_id, template_version,
+                        task_id, job_id, tenant_id, project_id, agent_id, workspace_id, template_version,
                         network_policy_version, shard_id, provider_id, invocation_mode,
                         command, vcpu, ram_gb, gpu, image, avg_idle_sec,
                         status, attempt, max_retries, estimated_cost_usd,
                         cost_source, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'estimated_only', ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'estimated_only', ?, ?)
                     """,
                     task_rows,
                 )
@@ -947,6 +957,8 @@ class GovernanceStore:
         return JobRecord(
             job_id=row["job_id"],
             tenant_id=row["tenant_id"],
+            project_id=row["project_id"] if "project_id" in row.keys() and row["project_id"] else "default",
+            agent_id=row["agent_id"] if "agent_id" in row.keys() and row["agent_id"] else "default",
             trace_id=row["trace_id"],
             idempotency_key=row["idempotency_key"],
             status=status,
@@ -1267,6 +1279,8 @@ class GovernanceStore:
             task_id=r["task_id"],
             job_id=r["job_id"],
             tenant_id=r["tenant_id"],
+            project_id=r["project_id"] if "project_id" in r.keys() and r["project_id"] else "default",
+            agent_id=r["agent_id"] if "agent_id" in r.keys() and r["agent_id"] else "default",
             workspace_id=r["workspace_id"],
             template_version=r["template_version"],
             network_policy_version=r["network_policy_version"],

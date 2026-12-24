@@ -119,6 +119,9 @@ class WarmSandboxPool:
         provider_id: Optional[str] = None,
         lease_owner: Optional[str] = None,
         tenant_id: str = "default",
+        *,
+        _task_reservation_id: Optional[str] = None,
+        _task_job_id: Optional[str] = None,
     ) -> "SandboxSession":
         if not tenant_id:
             raise ValueError("tenant_id is required to acquire a pooled sandbox")
@@ -148,11 +151,7 @@ class WarmSandboxPool:
 
         # Untrusted workloads never reuse pooled sandboxes
         allow_pool_checkout = target_pid is not None and not request.untrusted_code
-        task_res_id = (
-            request.metadata.get("_budget_reservation_id")
-            if isinstance(request.metadata, dict)
-            else None
-        )
+        task_res_id = _task_reservation_id
         est_cost = 0.0
         gpu_hours = (request.timeout_sec / 3600.0) if request.gpu else 0.0
         pool_res_id: Optional[str] = None
@@ -182,6 +181,7 @@ class WarmSandboxPool:
                 # Transfer the task's own submit_job reservation in place rather than
                 # holding a second reservation beside it while the checkout runs (R-1).
                 transfer_reservation_id=task_res_id,
+                transfer_job_id=_task_job_id,
             )
             if not budget_res.allowed:
                 if budget_res.action in (
@@ -267,7 +267,12 @@ class WarmSandboxPool:
         with self._lock:
             self._misses += 1
 
-        session = self._router.spawn(request, tenant_id=tenant_id)
+        session = self._router.spawn(
+            request,
+            tenant_id=tenant_id,
+            _task_reservation_id=task_res_id,
+            _task_job_id=_task_job_id,
+        )
         if request.untrusted_code:
             return session
 

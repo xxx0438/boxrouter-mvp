@@ -921,67 +921,112 @@ class FinOpsEngine:
             (tenant_id, project_id, agent_id, provider_id or "*"),
         ).fetchall()
 
-        day_row = self.store._conn.execute(
-            """
-            SELECT COALESCE(SUM(COALESCE(invoiced_cost_usd, provider_reported_cost_usd, runtime_calculated_cost_usd)), 0.0) AS spend,
-                   COUNT(*) AS cnt,
-                   COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs
-            FROM finops_cost_records
-            WHERE tenant_id = ? AND created_at >= ?
-            """,
-            (tenant_id, day_start),
-        ).fetchone()
-        month_row = self.store._conn.execute(
-            """
-            SELECT COALESCE(SUM(COALESCE(invoiced_cost_usd, provider_reported_cost_usd, runtime_calculated_cost_usd)), 0.0) AS spend
-            FROM finops_cost_records
-            WHERE tenant_id = ? AND created_at >= ?
-            """,
-            (tenant_id, month_start),
-        ).fetchone()
-        conc_row = self.store._conn.execute(
-            """
-            SELECT COUNT(*) AS cnt
-            FROM sandboxes
-            WHERE tenant_id = ? AND state IN ('running', 'paused')
-            """,
-            (tenant_id,),
-        ).fetchone()
-        if exclude_reservation_id:
+        # Usage is counted inside the scope (project_id, agent_id, provider_id) of each
+        # matching rule so project/agent/provider-scoped budgets are isolated while
+        # tenant-wide ('*') budgets still aggregate across the whole tenant.
+        # Note: AuthPrincipal currently binds only tenant_id, not project_id, so a caller
+        # holding a tenant key can still submit under another project_id unless a tenant-wide
+        # ('*') budget rule is also configured.
+        scope_cache: Dict[Tuple[str, str, str], Tuple[float, int, float, float, int]] = {}
+
+        def _usage_for_scope(
+            scope_project: str, scope_agent: str, scope_provider: str
+        ) -> Tuple[float, int, float, float, int]:
+            key = (scope_project, scope_agent, scope_provider)
+            cached = scope_cache.get(key)
+            if cached is not None:
+                return cached
+
+            cost_clauses = ["tenant_id = ?", "created_at >= ?"]
+            cost_params_day: List[Any] = [tenant_id, day_start]
+            cost_params_month: List[Any] = [tenant_id, month_start]
+            res_clauses = ["tenant_id = ?", "expires_at > ?"]
+            res_params: List[Any] = [tenant_id, now_iso]
+            conc_clauses = ["tenant_id = ?", "state IN ('running', 'paused')"]
+            conc_params: List[Any] = [tenant_id]
+
+            if exclude_reservation_id:
+                res_clauses.append("reservation_id != ?")
+                res_params.append(exclude_reservation_id)
+            if scope_project != "*":
+                cost_clauses.append("project_id = ?")
+                cost_params_day.append(scope_project)
+                cost_params_month.append(scope_project)
+                res_clauses.append("project_id = ?")
+                res_params.append(scope_project)
+            if scope_agent != "*":
+                cost_clauses.append("agent_id = ?")
+                cost_params_day.append(scope_agent)
+                cost_params_month.append(scope_agent)
+                res_clauses.append("agent_id = ?")
+                res_params.append(scope_agent)
+            if scope_provider != "*":
+                cost_clauses.append("provider_id = ?")
+                cost_params_day.append(scope_provider)
+                cost_params_month.append(scope_provider)
+                res_clauses.append("provider_id = ?")
+                res_params.append(scope_provider)
+                conc_clauses.append("provider_id = ?")
+                conc_params.append(scope_provider)
+
+            cost_where = " AND ".join(cost_clauses)
+            res_where = " AND ".join(res_clauses)
+            conc_where = " AND ".join(conc_clauses)
+
+            day_row = self.store._conn.execute(
+                f"""
+                SELECT COALESCE(SUM(COALESCE(invoiced_cost_usd, provider_reported_cost_usd, runtime_calculated_cost_usd)), 0.0) AS spend,
+                       COUNT(*) AS cnt,
+                       COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs
+                FROM finops_cost_records
+                WHERE {cost_where}
+                """,
+                cost_params_day,
+            ).fetchone()
+            month_row = self.store._conn.execute(
+                f"""
+                SELECT COALESCE(SUM(COALESCE(invoiced_cost_usd, provider_reported_cost_usd, runtime_calculated_cost_usd)), 0.0) AS spend
+                FROM finops_cost_records
+                WHERE {cost_where}
+                """,
+                cost_params_month,
+            ).fetchone()
+            conc_row = self.store._conn.execute(
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM sandboxes
+                WHERE {conc_where}
+                """,
+                conc_params,
+            ).fetchone()
             res_row = self.store._conn.execute(
-                """
+                f"""
                 SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS spend,
                        COALESCE(SUM(task_count), 0) AS cnt,
                        COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs,
                        COALESCE(SUM(concurrent_count), 0) AS conc_cnt
                 FROM finops_budget_reservations
-                WHERE tenant_id = ? AND expires_at > ? AND reservation_id != ?
+                WHERE {res_where}
                 """,
-                (tenant_id, now_iso, exclude_reservation_id),
-            ).fetchone()
-        else:
-            res_row = self.store._conn.execute(
-                """
-                SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS spend,
-                       COALESCE(SUM(task_count), 0) AS cnt,
-                       COALESCE(SUM(gpu_hours), 0.0) AS gpu_hrs,
-                       COALESCE(SUM(concurrent_count), 0) AS conc_cnt
-                FROM finops_budget_reservations
-                WHERE tenant_id = ? AND expires_at > ?
-                """,
-                (tenant_id, now_iso),
+                res_params,
             ).fetchone()
 
-        res_spend = float(res_row["spend"] or 0.0)
-        res_cnt = int(res_row["cnt"] or 0)
-        res_gpu_hrs = float(res_row["gpu_hrs"] or 0.0)
-        res_conc_cnt = int(res_row["conc_cnt"] or 0)
+            res_spend = float(res_row["spend"] or 0.0)
+            res_cnt = int(res_row["cnt"] or 0)
+            res_gpu_hrs = float(res_row["gpu_hrs"] or 0.0)
+            res_conc_cnt = int(res_row["conc_cnt"] or 0)
 
-        daily_spend = round(float(day_row["spend"] or 0.0) + res_spend, 6)
-        daily_tasks = int(day_row["cnt"] or 0) + res_cnt
-        daily_gpu_hours = round(float(day_row["gpu_hrs"] or 0.0) + res_gpu_hrs, 6)
-        monthly_spend = round(float(month_row["spend"] or 0.0) + res_spend, 6)
-        active_concurrent = int(conc_row["cnt"] or 0) + res_conc_cnt
+            usage = (
+                round(float(day_row["spend"] or 0.0) + res_spend, 6),
+                int(day_row["cnt"] or 0) + res_cnt,
+                round(float(day_row["gpu_hrs"] or 0.0) + res_gpu_hrs, 6),
+                round(float(month_row["spend"] or 0.0) + res_spend, 6),
+                int(conc_row["cnt"] or 0) + res_conc_cnt,
+            )
+            scope_cache[key] = usage
+            return usage
+
+        daily_spend, _, _, monthly_spend, _ = _usage_for_scope("*", "*", "*")
 
         reasons: List[str] = []
         alerts: List[str] = []
@@ -991,35 +1036,40 @@ class FinOpsEngine:
 
         for r in rules:
             action = str(r["over_budget_action"])
+            r_daily_spend, r_daily_tasks, r_daily_gpu_hours, r_monthly_spend, r_active_concurrent = _usage_for_scope(
+                str(r["project_id"]),
+                str(r["agent_id"]),
+                str(r["provider_id"]),
+            )
             if r["daily_limit_usd"] is not None:
                 lim = float(r["daily_limit_usd"])
-                rem = round(lim - daily_spend, 6)
+                rem = round(lim - r_daily_spend, 6)
                 min_rem_daily = rem if min_rem_daily is None else min(min_rem_daily, rem)
-                if daily_spend + estimated_cost_usd > lim:
-                    reasons.append(f"daily_budget_exceeded({daily_spend + estimated_cost_usd:.4f}>{lim:.4f})")
+                if r_daily_spend + estimated_cost_usd > lim:
+                    reasons.append(f"daily_budget_exceeded({r_daily_spend + estimated_cost_usd:.4f}>{lim:.4f})")
                     chosen_action = action
-                elif daily_spend >= lim * 0.8:
-                    alerts.append(f"daily_budget_above_80pct({daily_spend:.4f}/{lim:.4f})")
+                elif r_daily_spend >= lim * 0.8:
+                    alerts.append(f"daily_budget_above_80pct({r_daily_spend:.4f}/{lim:.4f})")
 
             if r["monthly_limit_usd"] is not None:
                 lim = float(r["monthly_limit_usd"])
-                rem = round(lim - monthly_spend, 6)
+                rem = round(lim - r_monthly_spend, 6)
                 min_rem_monthly = rem if min_rem_monthly is None else min(min_rem_monthly, rem)
-                if monthly_spend + estimated_cost_usd > lim:
-                    reasons.append(f"monthly_budget_exceeded({monthly_spend + estimated_cost_usd:.4f}>{lim:.4f})")
+                if r_monthly_spend + estimated_cost_usd > lim:
+                    reasons.append(f"monthly_budget_exceeded({r_monthly_spend + estimated_cost_usd:.4f}>{lim:.4f})")
                     chosen_action = action
-                elif monthly_spend >= lim * 0.8:
-                    alerts.append(f"monthly_budget_above_80pct({monthly_spend:.4f}/{lim:.4f})")
+                elif r_monthly_spend >= lim * 0.8:
+                    alerts.append(f"monthly_budget_above_80pct({r_monthly_spend:.4f}/{lim:.4f})")
 
-            if r["max_daily_tasks"] is not None and (daily_tasks + inc_tasks) > int(r["max_daily_tasks"]):
+            if r["max_daily_tasks"] is not None and (r_daily_tasks + inc_tasks) > int(r["max_daily_tasks"]):
                 reasons.append(
-                    f"max_daily_tasks_exceeded({daily_tasks}+{inc_tasks}>{r['max_daily_tasks']})"
+                    f"max_daily_tasks_exceeded({r_daily_tasks}+{inc_tasks}>{r['max_daily_tasks']})"
                 )
                 chosen_action = action
 
-            if r["max_concurrent"] is not None and (active_concurrent + inc_conc) > int(r["max_concurrent"]):
+            if r["max_concurrent"] is not None and (r_active_concurrent + inc_conc) > int(r["max_concurrent"]):
                 reasons.append(
-                    f"max_concurrent_exceeded({active_concurrent}+{inc_conc}>{r['max_concurrent']})"
+                    f"max_concurrent_exceeded({r_active_concurrent}+{inc_conc}>{r['max_concurrent']})"
                 )
                 chosen_action = action
 
@@ -1029,11 +1079,11 @@ class FinOpsEngine:
 
             if r["max_gpu_hours_daily"] is not None:
                 gpu_lim = float(r["max_gpu_hours_daily"])
-                if (req_gpu_hours > 0.0 and (daily_gpu_hours + req_gpu_hours) > gpu_lim) or (
-                    daily_gpu_hours > gpu_lim
+                if (req_gpu_hours > 0.0 and (r_daily_gpu_hours + req_gpu_hours) > gpu_lim) or (
+                    r_daily_gpu_hours > gpu_lim
                 ):
                     reasons.append(
-                        f"max_gpu_hours_daily_exceeded({daily_gpu_hours + req_gpu_hours:.4f}>{gpu_lim:.4f})"
+                        f"max_gpu_hours_daily_exceeded({r_daily_gpu_hours + req_gpu_hours:.4f}>{gpu_lim:.4f})"
                     )
                     chosen_action = action
 
@@ -1093,6 +1143,7 @@ class FinOpsEngine:
         concurrent_count: Optional[int] = None,
         job_id: Optional[str] = None,
         transfer_reservation_id: Optional[str] = None,
+        transfer_job_id: Optional[str] = None,
     ) -> Tuple[BudgetCheckResult, Optional[str]]:
         """Atomically check FinOps budget and reserve capacity in SQLite (prevents TOCTOU races).
 
@@ -1115,13 +1166,22 @@ class FinOpsEngine:
                 )
                 transfer_row = None
                 if transfer_reservation_id:
-                    transfer_row = self.store._conn.execute(
-                        """
-                        SELECT reservation_id, expires_at FROM finops_budget_reservations
-                        WHERE reservation_id = ? AND tenant_id = ? AND expires_at > ?
-                        """,
-                        (transfer_reservation_id, tenant_id, now_iso),
-                    ).fetchone()
+                    if transfer_job_id is not None:
+                        transfer_row = self.store._conn.execute(
+                            """
+                            SELECT reservation_id, expires_at FROM finops_budget_reservations
+                            WHERE reservation_id = ? AND tenant_id = ? AND job_id = ? AND expires_at > ?
+                            """,
+                            (transfer_reservation_id, tenant_id, transfer_job_id, now_iso),
+                        ).fetchone()
+                    else:
+                        transfer_row = self.store._conn.execute(
+                            """
+                            SELECT reservation_id, expires_at FROM finops_budget_reservations
+                            WHERE reservation_id = ? AND tenant_id = ? AND expires_at > ?
+                            """,
+                            (transfer_reservation_id, tenant_id, now_iso),
+                        ).fetchone()
                 effective_exclude = exclude_reservation_id
                 if transfer_row is not None:
                     effective_exclude = transfer_reservation_id

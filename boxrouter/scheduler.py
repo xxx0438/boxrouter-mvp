@@ -176,6 +176,8 @@ class DurableScheduler:
                         task_id,
                         job_id,
                         tenant_id,
+                        cur_req.project_id,
+                        cur_req.agent_id,
                         grp.workspace_id,
                         grp.template_version,
                         grp.network_policy_version,
@@ -320,6 +322,8 @@ class DurableScheduler:
         job = JobRecord(
             job_id=job_id,
             tenant_id=tenant_id,
+            project_id=request.project_id,
+            agent_id=request.agent_id,
             trace_id=tid,
             idempotency_key=request.idempotency_key,
             status=JobStatus.QUEUED,
@@ -464,6 +468,8 @@ class DurableScheduler:
 
         req = SandboxRequest(
             workload=WorkloadProfile.COST_OPTIMIZED,
+            project_id=head.project_id,
+            agent_id=head.agent_id,
             vcpu=head.vcpu,
             ram_gb=head.ram_gb,
             gpu=head.gpu,
@@ -506,6 +512,8 @@ class DurableScheduler:
                     sandbox_id=batch_sbx_id,
                     job_id=t.job_id,
                     task_id=t.task_id,
+                    project_id=t.project_id,
+                    agent_id=t.agent_id,
                     duration_sec=runtime_sec,
                     vcpu=t.vcpu,
                     gpu_hours=(runtime_sec / 3600.0) if t.gpu else 0.0,
@@ -538,6 +546,26 @@ class DurableScheduler:
                     failure_category="batch_provider_error",
                     final_error=err_str,
                 )
+        except BaseException as exc:
+            err_str = f"worker_interrupted: {type(exc).__name__}"
+            for t in tasks:
+                self._router.finops.release_budget_reservation(f"bres_tsk_{t.task_id}")
+                try:
+                    self._router.store.complete_task(
+                        t.task_id,
+                        TaskStatus.FAILED,
+                        1,
+                        "",
+                        err_str,
+                        round((time.perf_counter() - t_start) * 1000.0, 2),
+                        0.0,
+                        CostSource.RUNTIME_MEASURED,
+                        failure_category="worker_interrupted",
+                        final_error=err_str,
+                    )
+                except Exception:
+                    pass
+            raise
         finally:
             self._router.registry.release_capacity(head.provider_id, total_est, 0.0, False, lease_id=lease_id)
 
@@ -556,6 +584,8 @@ class DurableScheduler:
         spec = self._router.registry.get_spec(task.provider_id)
         req = SandboxRequest(
             workload=WorkloadProfile.COST_OPTIMIZED,
+            project_id=task.project_id,
+            agent_id=task.agent_id,
             vcpu=task.vcpu,
             ram_gb=task.ram_gb,
             gpu=task.gpu,
@@ -569,7 +599,6 @@ class DurableScheduler:
                 "job_id": task.job_id,
                 "task_id": task.task_id,
                 "mode": task.invocation_mode.value,
-                "_budget_reservation_id": task_res_id,
             },
         )
 
@@ -579,7 +608,12 @@ class DurableScheduler:
 
             if task.invocation_mode == InvocationMode.WARM_POOL_REUSE and use_warm_pool:
                 box = self._router.warm_pool.acquire(
-                    req, provider_id=task.provider_id, lease_owner=worker_id, tenant_id=task.tenant_id
+                    req,
+                    provider_id=task.provider_id,
+                    lease_owner=worker_id,
+                    tenant_id=task.tenant_id,
+                    _task_reservation_id=task_res_id,
+                    _task_job_id=task.job_id,
                 )
                 startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
                 self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
@@ -625,6 +659,8 @@ class DurableScheduler:
                         sandbox_id=f"batch_{task.task_id}",
                         job_id=task.job_id,
                         task_id=task.task_id,
+                        project_id=task.project_id,
+                        agent_id=task.agent_id,
                         duration_sec=runtime_sec,
                         vcpu=task.vcpu,
                         gpu_hours=(runtime_sec / 3600.0) if task.gpu else 0.0,
@@ -636,7 +672,12 @@ class DurableScheduler:
                 return
 
             if task.invocation_mode == InvocationMode.PAUSE_RESUME_SESSION and spec.capabilities.supports_pause_resume:
-                with self._router.spawn(req, tenant_id=task.tenant_id) as box:
+                with self._router.spawn(
+                    req,
+                    tenant_id=task.tenant_id,
+                    _task_reservation_id=task_res_id,
+                    _task_job_id=task.job_id,
+                ) as box:
                     startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
                     self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
                     res = box.exec(task.command)
@@ -649,7 +690,12 @@ class DurableScheduler:
                     self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
                 return
 
-            with self._router.spawn(req, tenant_id=task.tenant_id) as box:
+            with self._router.spawn(
+                req,
+                tenant_id=task.tenant_id,
+                _task_reservation_id=task_res_id,
+                _task_job_id=task.job_id,
+            ) as box:
                 startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
                 self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
                 res = box.exec(task.command)
@@ -724,9 +770,26 @@ class DurableScheduler:
                     final_error=err_str,
                 )
 
-        except BaseException:
-            # R-3: KeyboardInterrupt / SystemExit etc. must not leak bres_tsk_{task_id}.
+        except BaseException as exc:
+            # R-3 + S-3: release bres_tsk_{task_id} AND end the task's claim cleanly so
+            # the reservation is never leaked while the task stays orphaned in 'claimed'.
             self._router.finops.release_budget_reservation(task_res_id)
+            err_str = f"worker_interrupted: {type(exc).__name__}"
+            try:
+                self._router.store.complete_task(
+                    task.task_id,
+                    TaskStatus.FAILED,
+                    1,
+                    "",
+                    err_str,
+                    round((time.perf_counter() - t_start) * 1000.0, 2),
+                    0.0,
+                    CostSource.RUNTIME_MEASURED,
+                    failure_category="worker_interrupted",
+                    final_error=err_str,
+                )
+            except Exception:
+                pass
             raise
 
     @staticmethod

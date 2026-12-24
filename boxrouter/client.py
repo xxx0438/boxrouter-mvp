@@ -252,6 +252,9 @@ class BoxRouter:
         self,
         request: Optional[SandboxRequest] = None,
         tenant_id: str = "default",
+        *,
+        _task_reservation_id: Optional[str] = None,
+        _task_job_id: Optional[str] = None,
         **kwargs: Any,
     ) -> SandboxSession:
         req = request or SandboxRequest(**kwargs)
@@ -290,13 +293,10 @@ class BoxRouter:
         candidate_map = {c.provider_id: c for c in decision.candidates}
 
         # 2. Enforce FinOps budget BEFORE reserving capacity or spawning any sandbox
-        # A task executing an already reserved job carries its own reservation
-        # (bres_tsk_{task_id}); the pre-checks must not count that slot against itself (R-1).
-        pre_task_res_id = (
-            req.metadata.get("_budget_reservation_id")
-            if isinstance(req.metadata, dict)
-            else None
-        )
+        # A task executing an already reserved job passes its own reservation via the
+        # internal _task_reservation_id argument (never via caller-controlled metadata, S-1)
+        # so the pre-checks do not count that slot against itself (R-1).
+        pre_task_res_id = _task_reservation_id
         primary_cand = candidate_map[decision.selected_provider]
         est_gpu_hours = (effective_req.timeout_sec / 3600.0) if effective_req.gpu else 0.0
         budget_res = self.finops.check_budget(
@@ -432,11 +432,7 @@ class BoxRouter:
             adapter = self._adapters[pid]
 
             # Atomically check and reserve FinOps budget to prevent concurrent TOCTOU bypasses
-            task_res_id = (
-                req.metadata.get("_budget_reservation_id")
-                if isinstance(req.metadata, dict)
-                else None
-            )
+            task_res_id = _task_reservation_id
             cand_budget, budget_res_id = self.finops.reserve_budget(
                 tenant_id=tenant_id,
                 estimated_cost_usd=cand.estimated_cost_usd,
@@ -450,6 +446,7 @@ class BoxRouter:
                 # Transfer the task's own submit_job reservation (bres_tsk_{task_id}) in place
                 # instead of inserting a second reservation next to it (R-1 double reservation).
                 transfer_reservation_id=task_res_id,
+                transfer_job_id=_task_job_id,
             )
             if not cand_budget.allowed:
                 last_budget_rejection = cand_budget

@@ -31,6 +31,7 @@ from boxrouter.models import (
     TaskStatus,
 )
 from boxrouter.pool import WarmSandboxPool
+from boxrouter.task_transfer import bound_task_reservation
 from boxrouter.registry import ProviderRegistry
 from boxrouter.router import WorkloadAwareRouter
 from boxrouter.scheduler import DurableScheduler
@@ -252,12 +253,16 @@ class BoxRouter:
         self,
         request: Optional[SandboxRequest] = None,
         tenant_id: str = "default",
-        *,
-        _task_reservation_id: Optional[str] = None,
-        _task_job_id: Optional[str] = None,
         **kwargs: Any,
     ) -> SandboxSession:
+        # T-3: reservation transfer is not part of the public signature. Legacy keyword
+        # arguments are dropped here and never trigger a transfer.
+        kwargs.pop("_task_reservation_id", None)
+        kwargs.pop("_task_job_id", None)
         req = request or SandboxRequest(**kwargs)
+        _bound = bound_task_reservation()
+        _task_reservation_id = _bound[0] if _bound else None
+        _task_job_id = _bound[1] if _bound else None
 
         # 1. Enforce persisted tenant policy BEFORE routing, capacity reservation, or execution
         policy_dec = self.policy.enforce(tenant_id=tenant_id, request=req)

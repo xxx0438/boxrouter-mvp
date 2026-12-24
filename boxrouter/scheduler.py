@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from boxrouter.errors import RetryAction, classify_error
+from boxrouter.task_transfer import bind_task_reservation
 from boxrouter.models import (
     BatchExecutionResult,
     BatchRequest,
@@ -547,22 +548,11 @@ class DurableScheduler:
                     final_error=err_str,
                 )
         except BaseException as exc:
-            err_str = f"worker_interrupted: {type(exc).__name__}"
+            # T-2: release each task reservation but keep interrupted batch tasks retryable.
             for t in tasks:
                 self._router.finops.release_budget_reservation(f"bres_tsk_{t.task_id}")
                 try:
-                    self._router.store.complete_task(
-                        t.task_id,
-                        TaskStatus.FAILED,
-                        1,
-                        "",
-                        err_str,
-                        round((time.perf_counter() - t_start) * 1000.0, 2),
-                        0.0,
-                        CostSource.RUNTIME_MEASURED,
-                        failure_category="worker_interrupted",
-                        final_error=err_str,
-                    )
+                    self._requeue_interrupted_task(t.task_id, exc)
                 except Exception:
                     pass
             raise
@@ -603,194 +593,205 @@ class DurableScheduler:
         )
 
         t_start = time.perf_counter()
-        try:
-            self._router.store.renew_task_lease(task.task_id, worker_id, lease_ttl_sec=120)
+        # T-3: bind this claimed task's reservation for spawn()/warm_pool.acquire() through
+        # the scheduler-only context channel instead of public keyword arguments.
+        with bind_task_reservation(task_res_id, task.job_id):
+            try:
+                self._router.store.renew_task_lease(task.task_id, worker_id, lease_ttl_sec=120)
 
-            if task.invocation_mode == InvocationMode.WARM_POOL_REUSE and use_warm_pool:
-                box = self._router.warm_pool.acquire(
-                    req,
-                    provider_id=task.provider_id,
-                    lease_owner=worker_id,
-                    tenant_id=task.tenant_id,
-                    _task_reservation_id=task_res_id,
-                    _task_job_id=task.job_id,
-                )
-                startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-                self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
-                healthy = True
-                try:
-                    res = box.exec(task.command)
-                    if res.exit_code == 124:
-                        healthy = False
-                except Exception:
-                    healthy = False
-                    raise
-                finally:
-                    self._router.warm_pool.release(box, healthy=healthy)
-
-                runtime_sec = max(0.001, res.duration_ms / 1000.0)
-                measured = 0.0 if box.record.uses_free_tier else spec.pricing.estimate_cost_usd(
-                    task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu
-                )
-                self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
-                return
-
-            if task.invocation_mode == InvocationMode.BATCH_JOB and spec.capabilities.supports_batch_jobs:
-                lease_id = self._router.registry.reserve_capacity(task.provider_id, task.estimated_cost_usd, False)
-                if not lease_id:
-                    self._requeue_for_capacity(task, "provider_quota_busy")
-                    return
-                try:
-                    adapter = self._router._adapters[task.provider_id]
-                    startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-                    self._router.store.mark_task_running(task.task_id, f"batch_{task.task_id}", queue_wait_ms, startup_ms)
-                    results = adapter.submit_batch(req, [task.command])
-                    res = results[0]
-                    runtime_sec = max(0.001, res.duration_ms / 1000.0)
-                    raw_m = spec.pricing.estimate_cost_usd(task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu)
-                    measured = round(raw_m * spec.pricing.batch_discount_multiplier, 6)
-                    # R-2: record FinOps cost (daily task count) and release the task's
-                    # submit_job reservation, mirroring _execute_claimed_batch.
-                    self._router.finops.record_execution_cost(
-                        tenant_id=task.tenant_id,
+                if task.invocation_mode == InvocationMode.WARM_POOL_REUSE and use_warm_pool:
+                    box = self._router.warm_pool.acquire(
+                        req,
                         provider_id=task.provider_id,
-                        estimated_cost_usd=task.estimated_cost_usd,
-                        runtime_calculated_cost_usd=measured,
-                        sandbox_id=f"batch_{task.task_id}",
-                        job_id=task.job_id,
-                        task_id=task.task_id,
-                        project_id=task.project_id,
-                        agent_id=task.agent_id,
-                        duration_sec=runtime_sec,
-                        vcpu=task.vcpu,
-                        gpu_hours=(runtime_sec / 3600.0) if task.gpu else 0.0,
+                        lease_owner=worker_id,
+                        tenant_id=task.tenant_id,
                     )
-                    self._router.finops.release_budget_reservation(task_res_id)
-                    self._finalize_task(task, f"batch_{task.task_id}", res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
-                finally:
-                    self._router.registry.release_capacity(task.provider_id, task.estimated_cost_usd, 0.0, False, lease_id=lease_id)
-                return
-
-            if task.invocation_mode == InvocationMode.PAUSE_RESUME_SESSION and spec.capabilities.supports_pause_resume:
-                with self._router.spawn(
-                    req,
-                    tenant_id=task.tenant_id,
-                    _task_reservation_id=task_res_id,
-                    _task_job_id=task.job_id,
-                ) as box:
                     startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
                     self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
-                    res = box.exec(task.command)
-                    box.pause()
-                    box.resume()
+                    healthy = True
+                    try:
+                        res = box.exec(task.command)
+                        if res.exit_code == 124:
+                            healthy = False
+                    except Exception:
+                        healthy = False
+                        raise
+                    finally:
+                        self._router.warm_pool.release(box, healthy=healthy)
+
                     runtime_sec = max(0.001, res.duration_ms / 1000.0)
                     measured = 0.0 if box.record.uses_free_tier else spec.pricing.estimate_cost_usd(
                         task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu
                     )
                     self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
-                return
+                    return
 
-            with self._router.spawn(
-                req,
-                tenant_id=task.tenant_id,
-                _task_reservation_id=task_res_id,
-                _task_job_id=task.job_id,
-            ) as box:
-                startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-                self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
-                res = box.exec(task.command)
-                runtime_sec = max(0.001, res.duration_ms / 1000.0)
-                measured = 0.0 if box.record.uses_free_tier else spec.pricing.estimate_cost_usd(
-                    task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu
-                )
-                self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
+                if task.invocation_mode == InvocationMode.BATCH_JOB and spec.capabilities.supports_batch_jobs:
+                    lease_id = self._router.registry.reserve_capacity(task.provider_id, task.estimated_cost_usd, False)
+                    if not lease_id:
+                        self._requeue_for_capacity(task, "provider_quota_busy")
+                        return
+                    try:
+                        adapter = self._router._adapters[task.provider_id]
+                        startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+                        self._router.store.mark_task_running(task.task_id, f"batch_{task.task_id}", queue_wait_ms, startup_ms)
+                        results = adapter.submit_batch(req, [task.command])
+                        res = results[0]
+                        runtime_sec = max(0.001, res.duration_ms / 1000.0)
+                        raw_m = spec.pricing.estimate_cost_usd(task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu)
+                        measured = round(raw_m * spec.pricing.batch_discount_multiplier, 6)
+                        # R-2: record FinOps cost (daily task count) and release the task's
+                        # submit_job reservation, mirroring _execute_claimed_batch.
+                        self._router.finops.record_execution_cost(
+                            tenant_id=task.tenant_id,
+                            provider_id=task.provider_id,
+                            estimated_cost_usd=task.estimated_cost_usd,
+                            runtime_calculated_cost_usd=measured,
+                            sandbox_id=f"batch_{task.task_id}",
+                            job_id=task.job_id,
+                            task_id=task.task_id,
+                            project_id=task.project_id,
+                            agent_id=task.agent_id,
+                            duration_sec=runtime_sec,
+                            vcpu=task.vcpu,
+                            gpu_hours=(runtime_sec / 3600.0) if task.gpu else 0.0,
+                        )
+                        self._router.finops.release_budget_reservation(task_res_id)
+                        self._finalize_task(task, f"batch_{task.task_id}", res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
+                    finally:
+                        self._router.registry.release_capacity(task.provider_id, task.estimated_cost_usd, 0.0, False, lease_id=lease_id)
+                    return
 
-        except Exception as exc:
-            err_str = str(exc)
-            if self._is_capacity_wait(exc, err_str):
-                # Provider capacity is temporarily busy (e.g. more parallel tasks than
-                # max_concurrent). This is back-pressure, not a task failure, so keep
-                # re-queueing until a slot frees up or the job deadline expires,
-                # instead of exhausting the failure retry budget after a few short waits.
-                self._requeue_for_capacity(task, err_str)
-                return
+                if task.invocation_mode == InvocationMode.PAUSE_RESUME_SESSION and spec.capabilities.supports_pause_resume:
+                    with self._router.spawn(
+                        req,
+                        tenant_id=task.tenant_id,
+                    ) as box:
+                        startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+                        self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
+                        res = box.exec(task.command)
+                        box.pause()
+                        box.resume()
+                        runtime_sec = max(0.001, res.duration_ms / 1000.0)
+                        measured = 0.0 if box.record.uses_free_tier else spec.pricing.estimate_cost_usd(
+                            task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu
+                        )
+                        self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
+                    return
 
-            classified = classify_error(exc)
-            if classified.action == RetryAction.NO_RETRY:
-                self._router.finops.release_budget_reservation(task_res_id)
-                self._router.store.complete_task(
-                    task.task_id,
-                    TaskStatus.FAILED,
-                    1,
-                    "",
-                    err_str,
-                    round((time.perf_counter() - t_start) * 1000.0, 2),
-                    0.0,
-                    CostSource.RUNTIME_MEASURED,
-                    failure_category=classified.category.value,
-                    final_error=err_str,
-                )
-                return
-            if task.attempt <= task.max_retries:
-                backoff_sec = min(5.0, (0.05 * (2 ** task.attempt)) + random.uniform(0.0, 0.05))
-                next_retry = datetime.now(timezone.utc) + timedelta(seconds=backoff_sec)
-                self._router.store.complete_task(
-                    task.task_id,
-                    TaskStatus.RETRY_WAIT,
-                    None,
-                    "",
-                    err_str,
-                    round((time.perf_counter() - t_start) * 1000.0, 2),
-                    0.0,
-                    CostSource.RUNTIME_MEASURED,
-                    next_retry_at=next_retry,
-                    failure_category="provider_error",
-                    final_error=err_str,
-                )
-                self._router.store.log_event(
-                    action="task_retry",
+                with self._router.spawn(
+                    req,
                     tenant_id=task.tenant_id,
-                    job_id=task.job_id,
-                    provider_id=task.provider_id,
-                    status="retry_wait",
-                    details={"task_id": task.task_id, "attempt": task.attempt, "error": err_str},
-                )
-            else:
-                self._router.finops.release_budget_reservation(task_res_id)
-                self._router.store.complete_task(
-                    task.task_id,
-                    TaskStatus.RETRY_EXHAUSTED,
-                    1,
-                    "",
-                    err_str,
-                    round((time.perf_counter() - t_start) * 1000.0, 2),
-                    0.0,
-                    CostSource.RUNTIME_MEASURED,
-                    failure_category="retry_exhausted",
-                    final_error=err_str,
-                )
+                ) as box:
+                    startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+                    self._router.store.mark_task_running(task.task_id, box.sandbox_id, queue_wait_ms, startup_ms)
+                    res = box.exec(task.command)
+                    runtime_sec = max(0.001, res.duration_ms / 1000.0)
+                    measured = 0.0 if box.record.uses_free_tier else spec.pricing.estimate_cost_usd(
+                        task.vcpu, task.ram_gb, runtime_sec, gpu=task.gpu
+                    )
+                    self._finalize_task(task, box.sandbox_id, res.exit_code, res.stdout, res.stderr, startup_ms, res.duration_ms, measured, runtime_sec)
 
-        except BaseException as exc:
-            # R-3 + S-3: release bres_tsk_{task_id} AND end the task's claim cleanly so
-            # the reservation is never leaked while the task stays orphaned in 'claimed'.
-            self._router.finops.release_budget_reservation(task_res_id)
-            err_str = f"worker_interrupted: {type(exc).__name__}"
-            try:
-                self._router.store.complete_task(
-                    task.task_id,
-                    TaskStatus.FAILED,
-                    1,
-                    "",
-                    err_str,
-                    round((time.perf_counter() - t_start) * 1000.0, 2),
-                    0.0,
-                    CostSource.RUNTIME_MEASURED,
-                    failure_category="worker_interrupted",
-                    final_error=err_str,
-                )
-            except Exception:
-                pass
-            raise
+            except Exception as exc:
+                err_str = str(exc)
+                if self._is_capacity_wait(exc, err_str):
+                    # Provider capacity is temporarily busy (e.g. more parallel tasks than
+                    # max_concurrent). This is back-pressure, not a task failure, so keep
+                    # re-queueing until a slot frees up or the job deadline expires,
+                    # instead of exhausting the failure retry budget after a few short waits.
+                    self._requeue_for_capacity(task, err_str)
+                    return
+
+                classified = classify_error(exc)
+                if classified.action == RetryAction.NO_RETRY:
+                    self._router.finops.release_budget_reservation(task_res_id)
+                    self._router.store.complete_task(
+                        task.task_id,
+                        TaskStatus.FAILED,
+                        1,
+                        "",
+                        err_str,
+                        round((time.perf_counter() - t_start) * 1000.0, 2),
+                        0.0,
+                        CostSource.RUNTIME_MEASURED,
+                        failure_category=classified.category.value,
+                        final_error=err_str,
+                    )
+                    return
+                if task.attempt <= task.max_retries:
+                    backoff_sec = min(5.0, (0.05 * (2 ** task.attempt)) + random.uniform(0.0, 0.05))
+                    next_retry = datetime.now(timezone.utc) + timedelta(seconds=backoff_sec)
+                    self._router.store.complete_task(
+                        task.task_id,
+                        TaskStatus.RETRY_WAIT,
+                        None,
+                        "",
+                        err_str,
+                        round((time.perf_counter() - t_start) * 1000.0, 2),
+                        0.0,
+                        CostSource.RUNTIME_MEASURED,
+                        next_retry_at=next_retry,
+                        failure_category="provider_error",
+                        final_error=err_str,
+                    )
+                    self._router.store.log_event(
+                        action="task_retry",
+                        tenant_id=task.tenant_id,
+                        job_id=task.job_id,
+                        provider_id=task.provider_id,
+                        status="retry_wait",
+                        details={"task_id": task.task_id, "attempt": task.attempt, "error": err_str},
+                    )
+                else:
+                    self._router.finops.release_budget_reservation(task_res_id)
+                    self._router.store.complete_task(
+                        task.task_id,
+                        TaskStatus.RETRY_EXHAUSTED,
+                        1,
+                        "",
+                        err_str,
+                        round((time.perf_counter() - t_start) * 1000.0, 2),
+                        0.0,
+                        CostSource.RUNTIME_MEASURED,
+                        failure_category="retry_exhausted",
+                        final_error=err_str,
+                    )
+
+            except BaseException as exc:
+                # T-2 (and S-3/R-3): release bres_tsk_{task_id} so the reservation is never
+                # leaked, but keep the interrupted task retryable (at-least-once delivery)
+                # instead of failing it terminally. The task goes back to 'queued' and the
+                # retry takes a fresh reservation.
+                self._router.finops.release_budget_reservation(task_res_id)
+                try:
+                    self._requeue_interrupted_task(task.task_id, exc)
+                except Exception:
+                    # Leave it 'claimed'/'running'; lease expiry recovery re-queues it.
+                    pass
+                raise
+
+    def _requeue_interrupted_task(self, task_id: str, exc: BaseException) -> None:
+        """Return a task interrupted by a BaseException to a retryable state (T-2).
+
+        Mirrors stale-lease recovery: back to 'queued' while the attempt budget allows,
+        otherwise 'retry_exhausted'. Only tasks still owned by this execution
+        ('claimed'/'running') are touched, so a task that already reached a terminal
+        state is never resurrected.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        err_str = f"worker_interrupted: {type(exc).__name__}"
+        store = self._router.store
+        with store._lock:
+            store._conn.execute(
+                """
+                UPDATE tasks
+                SET status = CASE WHEN attempt <= max_retries THEN 'queued' ELSE 'retry_exhausted' END,
+                    lease_owner = NULL, lease_expires_at = NULL,
+                    failure_category = 'worker_interrupted', final_error = ?, updated_at = ?
+                WHERE task_id = ? AND status IN ('claimed', 'running')
+                """,
+                (err_str, now_iso, task_id),
+            )
 
     @staticmethod
     def _is_capacity_wait(exc: Exception, err_str: str) -> bool:

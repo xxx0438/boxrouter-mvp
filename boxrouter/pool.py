@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from boxrouter.task_transfer import bound_task_reservation
 from boxrouter.models import IsolationLevel, PoolState, PrivacyZone, SandboxRequest
 
 if TYPE_CHECKING:
@@ -119,9 +120,6 @@ class WarmSandboxPool:
         provider_id: Optional[str] = None,
         lease_owner: Optional[str] = None,
         tenant_id: str = "default",
-        *,
-        _task_reservation_id: Optional[str] = None,
-        _task_job_id: Optional[str] = None,
     ) -> "SandboxSession":
         if not tenant_id:
             raise ValueError("tenant_id is required to acquire a pooled sandbox")
@@ -151,7 +149,10 @@ class WarmSandboxPool:
 
         # Untrusted workloads never reuse pooled sandboxes
         allow_pool_checkout = target_pid is not None and not request.untrusted_code
-        task_res_id = _task_reservation_id
+        # T-3: only a scheduler-bound claimed task may transfer its reservation.
+        _bound = bound_task_reservation()
+        task_res_id = _bound[0] if _bound else None
+        _task_job_id = _bound[1] if _bound else None
         est_cost = 0.0
         gpu_hours = (request.timeout_sec / 3600.0) if request.gpu else 0.0
         pool_res_id: Optional[str] = None
@@ -270,8 +271,6 @@ class WarmSandboxPool:
         session = self._router.spawn(
             request,
             tenant_id=tenant_id,
-            _task_reservation_id=task_res_id,
-            _task_job_id=_task_job_id,
         )
         if request.untrusted_code:
             return session

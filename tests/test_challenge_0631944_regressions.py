@@ -510,7 +510,8 @@ def test_s3_base_exception_ends_claim_and_releases_reservation(tmp_path: Path) -
         # Reservation released AND claim ended (no orphaned 'claimed' task)
         assert _count_res(router, "t_s3") == 0
         updated = router.store.list_tasks(job.job_id)[0]
-        assert updated.status == TaskStatus.FAILED
+        # T-2: an interrupted task is retryable (queued), not terminally failed.
+        assert updated.status == TaskStatus.QUEUED
         assert updated.failure_category == "worker_interrupted"
         assert updated.lease_owner is None
 

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from pydantic import Field
 
+from boxrouter.task_transfer import RESUME_COST_TAG_PREFIX, current_resume_cost_tag
 from boxrouter.models import CompatBaseModel, PricingSpec, ProviderTier, TaskType
 
 if TYPE_CHECKING:
@@ -565,6 +566,8 @@ class FinOpsEngine:
         window_start: Optional[str] = None,
         window_end: Optional[str] = None,
     ) -> str:
+        if task_id is None:
+            task_id = current_resume_cost_tag()
         rec_id = f"cost_{uuid.uuid4().hex[:12]}"
         pt = self.get_active_price_table(provider_id)
         pt_ver = pt.version_id if pt else f"pt_{provider_id}_v1"
@@ -576,6 +579,21 @@ class FinOpsEngine:
 
         now_iso = _utc_now().isoformat()
         with self.store._lock:
+            if (
+                task_id
+                and task_id.startswith(RESUME_COST_TAG_PREFIX)
+                and self.store._conn.execute(
+                    "SELECT 1 FROM finops_cost_records WHERE task_id = ? AND tenant_id = ? LIMIT 1",
+                    (task_id, tenant_id),
+                ).fetchone()
+            ):
+                # T-1: this session-resume attempt was already charged before a crash;
+                # the retried resume must not write a second cost record.
+                existing = self.store._conn.execute(
+                    "SELECT record_id FROM finops_cost_records WHERE task_id = ? AND tenant_id = ? LIMIT 1",
+                    (task_id, tenant_id),
+                ).fetchone()
+                return str(existing["record_id"])
             self.store._conn.execute(
                 """
                 INSERT INTO finops_cost_records (
@@ -1127,6 +1145,27 @@ class FinOpsEngine:
                 exclude_reservation_id=exclude_reservation_id,
             )
 
+    def _transfer_matches_claimed_task_locked(
+        self, reservation_id: str, tenant_id: str, job_id: str
+    ) -> bool:
+        """True if ``reservation_id`` is ``bres_tsk_{task_id}`` of a claimed/running task of ``job_id``."""
+        prefix = "bres_tsk_"
+        if not reservation_id.startswith(prefix):
+            return False
+        task_id = reservation_id[len(prefix):]
+        try:
+            row = self.store._conn.execute(
+                """
+                SELECT 1 FROM tasks
+                WHERE task_id = ? AND job_id = ? AND tenant_id = ?
+                  AND status IN ('claimed', 'running')
+                """,
+                (task_id, job_id, tenant_id),
+            ).fetchone()
+        except Exception:
+            return False
+        return row is not None
+
     def reserve_budget(
         self,
         tenant_id: str,
@@ -1165,7 +1204,12 @@ class FinOpsEngine:
                     (now_iso,),
                 )
                 transfer_row = None
-                if transfer_reservation_id:
+                # T-3: a transfer is honoured only for the reservation of a task that is
+                # currently claimed/running (bres_tsk_{task_id}) and belongs to the given job.
+                # A queued task's reservation can never be transferred.
+                if transfer_reservation_id and transfer_job_id is not None and self._transfer_matches_claimed_task_locked(
+                    transfer_reservation_id, tenant_id, transfer_job_id
+                ):
                     if transfer_job_id is not None:
                         transfer_row = self.store._conn.execute(
                             """

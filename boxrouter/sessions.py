@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -17,6 +18,53 @@ from boxrouter.models import (
     WorkspaceState,
 )
 from boxrouter.security import redact_text
+from boxrouter.task_transfer import RESUME_COST_TAG_PREFIX, tag_resume_costs
+
+
+def _process_identity() -> str:
+    """Identity of this OS process: pid plus its kernel start time (guards against PID reuse)."""
+    pid = os.getpid()
+    start = "?"
+    try:
+        with open(f"/proc/{pid}/stat", "r") as fh:
+            data = fh.read()
+        start = data[data.rindex(")") + 2 :].split()[19]
+    except Exception:
+        pass
+    return f"{pid}:{start}"
+
+
+def _process_alive(identity: Optional[str]) -> bool:
+    """True if the process recorded by :func:`_process_identity` is still running."""
+    if not identity:
+        return False
+    pid_s, _, start = identity.partition(":")
+    try:
+        pid = int(pid_s)
+    except ValueError:
+        return False
+    if pid <= 0:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", "r") as fh:
+            data = fh.read()
+        fields = data[data.rindex(")") + 2 :].split()
+        if fields[0] == "Z":
+            return False
+        return start == "?" or fields[19] == start
+    except FileNotFoundError:
+        return False
+    except Exception:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+
+RESUME_COST_TAG_PREFIX = "sresume:"
 
 if TYPE_CHECKING:
     from boxrouter.client import BoxRouter
@@ -41,6 +89,12 @@ class SessionManager:
     def __init__(self, router: "BoxRouter") -> None:
         self._router = router
         self._init_tables()
+        self._resume_owner = _process_identity()
+        # T-1: recover sessions left in 'resuming' by a process that died mid-resume.
+        try:
+            self.recover_abandoned_resumes()
+        except Exception:
+            pass
 
     def _init_tables(self) -> None:
         conn = self._router.store._conn
@@ -131,6 +185,13 @@ class SessionManager:
             for col, ddl in (
                 ("project_id", "TEXT NOT NULL DEFAULT 'default'"),
                 ("agent_id", "TEXT NOT NULL DEFAULT 'default'"),
+                # T-1: owner / token of an in-flight PAUSED -> RESUMING transition
+                ("resume_owner", "TEXT"),
+                ("resume_token", "TEXT"),
+                ("resume_started_at", "TEXT"),
+                ("resume_reservation_id", "TEXT"),
+                ("resume_sandbox_id", "TEXT"),
+                ("resume_restored", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if col not in sess_cols:
                     conn.execute(f"ALTER TABLE agent_sessions ADD COLUMN {col} {ddl}")
@@ -525,6 +586,7 @@ class SessionManager:
         Uses `native_pause` if provider supports it; otherwise uses explicit
         `snapshot_rebuild` (never fakes native pause).
         """
+        self.recover_abandoned_resumes(session_id=session_id)
         sess = self._require_tenant_session(session_id, tenant_id)
         if sess.state != SessionState.ACTIVE or not sess.sandbox_id:
             raise RuntimeError(f"Session '{session_id}' is not active")
@@ -557,7 +619,123 @@ class SessionManager:
         )
         return sess
 
+    def recover_abandoned_resumes(self, session_id: Optional[str] = None) -> int:
+        """Recover sessions stuck in 'resuming' whose resume owner process no longer exists (T-1).
+
+        A resume that is still running in a live process (this one or another process on the
+        same SQLite file) is never touched, so the S-2 guarantee of a single in-flight resume
+        holds. Legacy 'resuming' rows without an owner (written by 56f905f) are treated as
+        abandoned.
+
+        Outcome per abandoned session:
+        - the interrupted attempt already wrote its cost record (tagged ``sresume:<token>``)
+          and, for snapshot_rebuild, the rebuilt sandbox: finish as ACTIVE without charging again;
+        - otherwise: back to PAUSED so it can be resumed again. If the attempt was charged but
+          did not finish (snapshot_rebuild crashed before restore), the token is kept so the
+          retry reuses that charge instead of writing a second cost record.
+        Any budget reservation left by the dead attempt is released.
+        """
+        recovered = 0
+        store = self._router.store
+        with store._lock:
+            sql = "SELECT * FROM agent_sessions WHERE state = ?"
+            params: List[Any] = [SessionState.RESUMING.value]
+            if session_id is not None:
+                sql += " AND session_id = ?"
+                params.append(session_id)
+            rows = [dict(r) for r in store._conn.execute(sql, params).fetchall()]
+        for row in rows:
+            owner = row.get("resume_owner")
+            if owner and _process_alive(owner):
+                continue
+            sid = row["session_id"]
+            token = row.get("resume_token")
+            tag = f"{RESUME_COST_TAG_PREFIX}{token}" if token else None
+            with store._lock:
+                charged_sbx = None
+                charged = False
+                if tag:
+                    c = store._conn.execute(
+                        "SELECT sandbox_id FROM finops_cost_records WHERE task_id = ? AND tenant_id = ? LIMIT 1",
+                        (tag, row["tenant_id"]),
+                    ).fetchone()
+                    if c is not None:
+                        charged = True
+                        charged_sbx = c["sandbox_id"]
+                new_state = SessionState.PAUSED.value
+                new_sbx = row.get("sandbox_id")
+                keep_token = charged
+                if charged and row.get("pause_strategy") == PauseStrategy.NATIVE_PAUSE.value:
+                    # Native resume records its cost only after adapter.resume succeeded.
+                    new_state = SessionState.ACTIVE.value
+                    keep_token = False
+                elif (
+                    row.get("pause_strategy") == PauseStrategy.SNAPSHOT_REBUILD.value
+                    and int(row.get("resume_restored") or 0) == 1
+                    and row.get("resume_sandbox_id")
+                ):
+                    sb = store._conn.execute(
+                        "SELECT state FROM sandboxes WHERE sandbox_id = ?", (row["resume_sandbox_id"],)
+                    ).fetchone()
+                    if sb is not None and str(sb["state"]) == "running":
+                        # Restore finished before the crash: complete the resume.
+                        new_state = SessionState.ACTIVE.value
+                        new_sbx = row["resume_sandbox_id"]
+                        keep_token = False
+                orphan_sbx = None
+                if (
+                    new_state == SessionState.PAUSED.value
+                    and row.get("resume_sandbox_id")
+                    and row.get("resume_sandbox_id") != row.get("sandbox_id")
+                ):
+                    orphan_sbx = row["resume_sandbox_id"]
+                cur = store._conn.execute(
+                    """
+                    UPDATE agent_sessions
+                    SET state = ?, sandbox_id = ?, resume_owner = NULL, resume_started_at = NULL,
+                        resume_reservation_id = NULL, resume_token = ?,
+                        resume_sandbox_id = NULL, resume_restored = 0
+                    WHERE session_id = ? AND state = ?
+                      AND COALESCE(resume_owner, '') = COALESCE(?, '')
+                    """,
+                    (
+                        new_state,
+                        new_sbx,
+                        token if keep_token else None,
+                        sid,
+                        SessionState.RESUMING.value,
+                        owner,
+                    ),
+                )
+                changed = cur.rowcount == 1
+            if not changed:
+                continue
+            recovered += 1
+            res_id = row.get("resume_reservation_id")
+            if res_id:
+                try:
+                    self._router.finops.release_budget_reservation(res_id)
+                except Exception:
+                    pass
+            if orphan_sbx:
+                # Rebuilt sandbox of an unfinished snapshot resume: do not leak it.
+                try:
+                    self._router.terminate(orphan_sbx, reason="session_resume_abandoned")
+                except Exception:
+                    pass
+            try:
+                store.log_event(
+                    action="session_resume_recovered",
+                    tenant_id=row["tenant_id"],
+                    details={"session_id": sid, "new_state": new_state, "charged": charged},
+                )
+            except Exception:
+                pass
+        return recovered
+
     def resume_session(self, session_id: str, tenant_id: str) -> AgentSessionRecord:
+        # T-1: if a previous resume owner died, bring the session back to paused/active first.
+        self.recover_abandoned_resumes(session_id=session_id)
         sess = self._require_tenant_session(session_id, tenant_id)
         if sess.state != SessionState.PAUSED:
             raise RuntimeError(f"Session '{session_id}' is in state '{sess.state.value}', not paused")
@@ -569,13 +747,31 @@ class SessionManager:
             conn = self._router.store._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
+                prev = conn.execute(
+                    "SELECT resume_token FROM agent_sessions WHERE session_id = ? AND tenant_id = ? AND state = ?",
+                    (session_id, tenant_id, SessionState.PAUSED.value),
+                ).fetchone()
+                # T-1: reuse the token of a crashed attempt that was already charged, so the
+                # retry does not write a second cost record.
+                resume_token = (
+                    str(prev["resume_token"]) if prev is not None and prev["resume_token"] else uuid.uuid4().hex
+                )
                 cur = conn.execute(
                     """
                     UPDATE agent_sessions
-                    SET state = ?
+                    SET state = ?, resume_owner = ?, resume_token = ?, resume_started_at = ?,
+                        resume_reservation_id = NULL
                     WHERE session_id = ? AND tenant_id = ? AND state = ?
                     """,
-                    (SessionState.RESUMING.value, session_id, tenant_id, SessionState.PAUSED.value),
+                    (
+                        SessionState.RESUMING.value,
+                        self._resume_owner,
+                        resume_token,
+                        datetime.now(timezone.utc).isoformat(),
+                        session_id,
+                        tenant_id,
+                        SessionState.PAUSED.value,
+                    ),
                 )
                 if cur.rowcount != 1:
                     row = conn.execute(
@@ -601,122 +797,163 @@ class SessionManager:
         sess_agent_id = sess.agent_id
 
         try:
-            if sess.pause_strategy == PauseStrategy.NATIVE_PAUSE and sess.sandbox_id:
-                from boxrouter.finops import BudgetExceededError
-                from boxrouter.policy import PolicyViolationError
+            with tag_resume_costs(resume_token):
+                if sess.pause_strategy == PauseStrategy.NATIVE_PAUSE and sess.sandbox_id:
+                    from boxrouter.finops import BudgetExceededError
+                    from boxrouter.policy import PolicyViolationError
 
-                req = SandboxRequest(
-                    project_id=sess_project_id,
-                    agent_id=sess_agent_id,
-                    vcpu=sess.vcpu,
-                    ram_gb=sess.ram_gb,
-                    gpu=sess.gpu,
-                    image=sess.image,
-                    workspace_id=sess.workspace_id,
-                    template_version=sess.template_version,
-                    allow_providers=[sess.provider_id],
-                )
-                pol_dec = self._router.policy.enforce(tenant_id=tenant_id, request=req)
-                if sess.provider_id not in pol_dec.allowed_providers:
-                    raise PolicyViolationError(
-                        f"Provider '{sess.provider_id}' is not allowed by tenant policy",
-                        policy_decision=pol_dec,
-                    )
-                est_cost = 0.0
-                try:
-                    spec = self._router.registry.get_spec(sess.provider_id)
-                    est_cost = spec.pricing.estimate_cost_usd(
-                        vcpu=sess.vcpu,
-                        ram_gb=sess.ram_gb,
-                        duration_sec=req.timeout_sec,
-                        gpu=sess.gpu,
-                    )
-                except KeyError:
-                    pass
-                gpu_hours = (req.timeout_sec / 3600.0) if sess.gpu else 0.0
-                # R-4: atomically check AND reserve so a successful native resume is accounted
-                # like any other task (previously a read-only check let pause/resume loops run
-                # without ever incrementing daily_tasks).
-                budget_res, resume_res_id = self._router.finops.reserve_budget(
-                    tenant_id=tenant_id,
-                    estimated_cost_usd=est_cost,
-                    project_id=sess_project_id,
-                    agent_id=sess_agent_id,
-                    provider_id=sess.provider_id,
-                    duration_sec=req.timeout_sec,
-                    task_count=1,
-                    gpu_hours=gpu_hours,
-                    concurrent_increment=0,
-                    concurrent_count=0,
-                    ttl_sec=max(60, req.timeout_sec + 30),
-                )
-                if not budget_res.allowed:
-                    self._router.store.log_event(
-                        action="budget_rejected",
-                        tenant_id=tenant_id,
-                        provider_id=sess.provider_id,
-                        status="denied",
-                        details={"action": budget_res.action, "reasons": budget_res.reasons, "source": "session_resume"},
-                    )
-                    raise BudgetExceededError(
-                        f"Budget exceeded ({budget_res.action}): {'; '.join(budget_res.reasons)}",
-                        result=budget_res,
-                        action=budget_res.action,
-                    )
-                try:
-                    self._router.resume(sess.sandbox_id)
-                    self._router.finops.record_execution_cost(
-                        tenant_id=tenant_id,
-                        provider_id=sess.provider_id,
-                        estimated_cost_usd=est_cost,
-                        runtime_calculated_cost_usd=est_cost,
-                        sandbox_id=sess.sandbox_id,
+                    req = SandboxRequest(
                         project_id=sess_project_id,
                         agent_id=sess_agent_id,
-                        task_type="session_resume",
-                        duration_sec=max(1.0, float(req.timeout_sec)),
                         vcpu=sess.vcpu,
-                        gpu_hours=gpu_hours,
+                        ram_gb=sess.ram_gb,
+                        gpu=sess.gpu,
+                        image=sess.image,
+                        workspace_id=sess.workspace_id,
+                        template_version=sess.template_version,
+                        allow_providers=[sess.provider_id],
                     )
-                finally:
-                    self._router.finops.release_budget_reservation(resume_res_id)
-                sess.project_id = sess_project_id
-                sess.state = SessionState.ACTIVE
-            elif sess.pause_strategy == PauseStrategy.SNAPSHOT_REBUILD and sess.last_snapshot_id:
-                snap = self.get_snapshot(sess.last_snapshot_id, tenant_id=tenant_id)
-                if not snap:
-                    raise RuntimeError(f"Snapshot '{sess.last_snapshot_id}' missing for session resume")
-                req = SandboxRequest(
-                    project_id=sess_project_id,
-                    agent_id=sess_agent_id,
-                    vcpu=sess.vcpu,
-                    ram_gb=sess.ram_gb,
-                    gpu=sess.gpu,
-                    image=sess.image,
-                    workspace_id=sess.workspace_id,
-                    template_version=sess.template_version,
-                    allow_providers=[sess.provider_id],
-                )
-                new_box = self._router.spawn(req, tenant_id=tenant_id)
-                adapter = self._router._adapters[sess.provider_id]
-                adapter.restore_snapshot(new_box.record.provider_sandbox_id, snap.provider_snapshot_id)
-                sess.sandbox_id = new_box.sandbox_id
-                sess.project_id = sess_project_id
-                sess.state = SessionState.ACTIVE
-            else:
-                raise RuntimeError(f"Cannot resume session '{session_id}' with strategy={sess.pause_strategy}")
+                    pol_dec = self._router.policy.enforce(tenant_id=tenant_id, request=req)
+                    if sess.provider_id not in pol_dec.allowed_providers:
+                        raise PolicyViolationError(
+                            f"Provider '{sess.provider_id}' is not allowed by tenant policy",
+                            policy_decision=pol_dec,
+                        )
+                    est_cost = 0.0
+                    try:
+                        spec = self._router.registry.get_spec(sess.provider_id)
+                        est_cost = spec.pricing.estimate_cost_usd(
+                            vcpu=sess.vcpu,
+                            ram_gb=sess.ram_gb,
+                            duration_sec=req.timeout_sec,
+                            gpu=sess.gpu,
+                        )
+                    except KeyError:
+                        pass
+                    gpu_hours = (req.timeout_sec / 3600.0) if sess.gpu else 0.0
+                    # R-4: atomically check AND reserve so a successful native resume is accounted
+                    # like any other task (previously a read-only check let pause/resume loops run
+                    # without ever incrementing daily_tasks).
+                    budget_res, resume_res_id = self._router.finops.reserve_budget(
+                        tenant_id=tenant_id,
+                        estimated_cost_usd=est_cost,
+                        project_id=sess_project_id,
+                        agent_id=sess_agent_id,
+                        provider_id=sess.provider_id,
+                        duration_sec=req.timeout_sec,
+                        task_count=1,
+                        gpu_hours=gpu_hours,
+                        concurrent_increment=0,
+                        concurrent_count=0,
+                        ttl_sec=max(60, req.timeout_sec + 30),
+                    )
+                    if resume_res_id:
+                        with self._router.store._lock:
+                            self._router.store._conn.execute(
+                                "UPDATE agent_sessions SET resume_reservation_id = ? WHERE session_id = ? AND state = ?",
+                                (resume_res_id, session_id, SessionState.RESUMING.value),
+                            )
+                    if not budget_res.allowed:
+                        self._router.store.log_event(
+                            action="budget_rejected",
+                            tenant_id=tenant_id,
+                            provider_id=sess.provider_id,
+                            status="denied",
+                            details={"action": budget_res.action, "reasons": budget_res.reasons, "source": "session_resume"},
+                        )
+                        raise BudgetExceededError(
+                            f"Budget exceeded ({budget_res.action}): {'; '.join(budget_res.reasons)}",
+                            result=budget_res,
+                            action=budget_res.action,
+                        )
+                    try:
+                        self._router.resume(sess.sandbox_id)
+                        self._router.finops.record_execution_cost(
+                            tenant_id=tenant_id,
+                            provider_id=sess.provider_id,
+                            estimated_cost_usd=est_cost,
+                            runtime_calculated_cost_usd=est_cost,
+                            sandbox_id=sess.sandbox_id,
+                            project_id=sess_project_id,
+                            agent_id=sess_agent_id,
+                            task_type="session_resume",
+                            duration_sec=max(1.0, float(req.timeout_sec)),
+                            vcpu=sess.vcpu,
+                            gpu_hours=gpu_hours,
+                        )
+                    finally:
+                        self._router.finops.release_budget_reservation(resume_res_id)
+                    sess.project_id = sess_project_id
+                    sess.state = SessionState.ACTIVE
+                elif sess.pause_strategy == PauseStrategy.SNAPSHOT_REBUILD and sess.last_snapshot_id:
+                    snap = self.get_snapshot(sess.last_snapshot_id, tenant_id=tenant_id)
+                    if not snap:
+                        raise RuntimeError(f"Snapshot '{sess.last_snapshot_id}' missing for session resume")
+                    req = SandboxRequest(
+                        project_id=sess_project_id,
+                        agent_id=sess_agent_id,
+                        vcpu=sess.vcpu,
+                        ram_gb=sess.ram_gb,
+                        gpu=sess.gpu,
+                        image=sess.image,
+                        workspace_id=sess.workspace_id,
+                        template_version=sess.template_version,
+                        allow_providers=[sess.provider_id],
+                    )
+                    new_box = self._router.spawn(req, tenant_id=tenant_id)
+                    with self._router.store._lock:
+                        self._router.store._conn.execute(
+                            "UPDATE agent_sessions SET resume_sandbox_id = ? WHERE session_id = ? AND state = ?",
+                            (new_box.sandbox_id, session_id, SessionState.RESUMING.value),
+                        )
+                    adapter = self._router._adapters[sess.provider_id]
+                    adapter.restore_snapshot(new_box.record.provider_sandbox_id, snap.provider_snapshot_id)
+                    with self._router.store._lock:
+                        self._router.store._conn.execute(
+                            "UPDATE agent_sessions SET resume_restored = 1 WHERE session_id = ? AND state = ?",
+                            (session_id, SessionState.RESUMING.value),
+                        )
+                    sess.sandbox_id = new_box.sandbox_id
+                    sess.project_id = sess_project_id
+                    sess.state = SessionState.ACTIVE
+                else:
+                    raise RuntimeError(f"Cannot resume session '{session_id}' with strategy={sess.pause_strategy}")
 
-            sess.last_activity_at = datetime.now(timezone.utc)
-            self._save_session(sess)
-        except BaseException:
+                sess.last_activity_at = datetime.now(timezone.utc)
+                self._save_session(sess)
             with self._router.store._lock:
                 self._router.store._conn.execute(
                     """
                     UPDATE agent_sessions
-                    SET state = ?
+                    SET resume_owner = NULL, resume_token = NULL, resume_started_at = NULL,
+                        resume_reservation_id = NULL, resume_sandbox_id = NULL, resume_restored = 0
+                    WHERE session_id = ?
+                    """,
+                    (session_id,),
+                )
+        except BaseException:
+            with self._router.store._lock:
+                # Failed attempt: back to paused. Keep resume_token only if this attempt was
+                # already charged, so a later retry is not charged twice.
+                self._router.store._conn.execute(
+                    """
+                    UPDATE agent_sessions
+                    SET state = ?,
+                        resume_token = CASE WHEN EXISTS (
+                            SELECT 1 FROM finops_cost_records c
+                            WHERE c.task_id = ? || COALESCE(agent_sessions.resume_token, '')
+                        ) THEN resume_token ELSE NULL END,
+                        resume_owner = NULL, resume_started_at = NULL, resume_reservation_id = NULL,
+                        resume_sandbox_id = NULL, resume_restored = 0
                     WHERE session_id = ? AND tenant_id = ? AND state = ?
                     """,
-                    (SessionState.PAUSED.value, session_id, tenant_id, SessionState.RESUMING.value),
+                    (
+                        SessionState.PAUSED.value,
+                        RESUME_COST_TAG_PREFIX,
+                        session_id,
+                        tenant_id,
+                        SessionState.RESUMING.value,
+                    ),
                 )
             raise
         self._router.store.log_event(

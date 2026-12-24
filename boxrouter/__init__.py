@@ -1,3 +1,5 @@
+__version__ = "1.0.0"
+
 from boxrouter.async_engine import AsyncConcurrencyEngine
 from boxrouter.batch_optimizer import BatchCostOptimizer
 from boxrouter.client import BoxRouter, NoEligibleProviderError, SandboxSession

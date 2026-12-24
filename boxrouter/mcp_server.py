@@ -1,78 +1,447 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from enum import Enum
+from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
 
+from boxrouter import __version__ as BOXROUTER_VERSION
+from boxrouter.batch_optimizer import apply_task_type_security
 from boxrouter.client import BoxRouter
-from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore, open_api_key_store
 from boxrouter.models import (
     BatchRequest,
     BatchTaskGroup,
     IsolationLevel,
     PrivacyZone,
+    RoutingStrategy,
     SandboxRequest,
     TaskType,
     WorkloadProfile,
 )
+from boxrouter.security import APIKeyManager, AuthPrincipal, open_api_key_store
 
+_E = TypeVar("_E", bound=Enum)
+
+SUPPORTED_PROTOCOL_VERSIONS: Tuple[str, ...] = (
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+)
+LATEST_PROTOCOL_VERSION: str = SUPPORTED_PROTOCOL_VERSIONS[0]
+
+MAX_RETURN_FILE_BYTES: int = 1_048_576  # 1 MiB per returned file
+
+_WORKLOAD_VALUES: List[str] = [e.value for e in WorkloadProfile]
+_ISOLATION_VALUES: List[str] = [e.value for e in IsolationLevel]
+_PRIVACY_ZONE_VALUES: List[str] = [e.value for e in PrivacyZone]
+_TASK_TYPE_VALUES: List[str] = [e.value for e in TaskType]
+_ROUTING_STRATEGY_VALUES: List[str] = [e.value for e in RoutingStrategy]
+
+_BATCH_GROUP_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "group_id": {"type": "string", "description": "Unique identifier for this task group."},
+        "task_type": {
+            "type": "string",
+            "enum": _TASK_TYPE_VALUES,
+            "default": "lightweight_script",
+            "description": "Task workload category for right-sizing and security policy.",
+        },
+        "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50000,
+            "description": "Number of invocations in this group.",
+        },
+        "avg_active_sec": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "default": 5,
+            "description": "Average active compute seconds per invocation.",
+        },
+        "avg_idle_sec": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400,
+            "default": 0,
+            "description": "Average idle seconds per invocation.",
+        },
+        "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Optional vCPU override."},
+        "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "description": "Optional RAM (GB) override."},
+        "gpu": {"type": "string", "description": "Optional GPU model requirement."},
+        "min_isolation": {
+            "type": "string",
+            "enum": _ISOLATION_VALUES,
+            "description": "Optional minimum isolation level for this group.",
+        },
+        "privacy_zone": {
+            "type": "string",
+            "enum": _PRIVACY_ZONE_VALUES,
+            "default": "public_cloud",
+            "description": "Data residency / privacy zone requirement.",
+        },
+        "allow_sandbox_reuse": {
+            "type": "boolean",
+            "description": "Whether warm sandbox reuse is permitted for this group.",
+        },
+        "calls_per_reused_sandbox": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 10,
+            "description": "Target calls packed per warm sandbox when reuse is enabled.",
+        },
+    },
+    "required": ["count"],
+}
 
 TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "explain_route",
-        "description": "Dry-run BoxRouter workload-aware routing to inspect provider ranking, cost, and burst logic.",
+        "title": "Explain Sandbox Route",
+        "description": "Dry-run BoxRouter workload-aware routing to inspect provider ranking, cost, security rejections, and burst logic.",
+        "annotations": {
+            "title": "Explain Sandbox Route",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
-                "workload": {"type": "string", "default": "interactive_agent"},
-                "vcpu": {"type": "integer", "default": 2},
-                "ram_gb": {"type": "number", "default": 4.0},
-                "gpu": {"type": "string"},
-                "min_isolation": {"type": "string", "default": "process"},
-                "privacy_zone": {"type": "string", "default": "public_cloud"},
-                "required_capabilities": {"type": "array", "items": {"type": "string"}},
-                "task_type": {"type": "string"},
-                "untrusted_code": {"type": "boolean", "default": False},
+                "workload": {
+                    "type": "string",
+                    "enum": _WORKLOAD_VALUES,
+                    "default": "interactive_agent",
+                    "description": "Workload profile guiding routing weights.",
+                },
+                "routing_strategy": {
+                    "type": "string",
+                    "enum": _ROUTING_STRATEGY_VALUES,
+                    "default": "balanced",
+                    "description": "Routing optimization strategy.",
+                },
+                "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "default": 2, "description": "Requested vCPUs."},
+                "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "default": 4.0, "description": "Requested RAM in GB."},
+                "gpu": {"type": "string", "description": "Optional GPU model requirement."},
+                "min_isolation": {
+                    "type": "string",
+                    "enum": _ISOLATION_VALUES,
+                    "default": "process",
+                    "description": "Minimum sandbox isolation tier.",
+                },
+                "privacy_zone": {
+                    "type": "string",
+                    "enum": _PRIVACY_ZONE_VALUES,
+                    "default": "public_cloud",
+                    "description": "Required privacy / network zone.",
+                },
+                "required_capabilities": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional provider capability names that must be supported.",
+                },
+                "task_type": {
+                    "type": "string",
+                    "enum": _TASK_TYPE_VALUES,
+                    "description": "Optional task type (untrusted_code_eval enforces untrusted-code policy).",
+                },
+                "untrusted_code": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Whether the workload executes untrusted code (requires non-local isolation and provider-enforced egress under restricted egress policies).",
+                },
+                "tenant_id": {
+                    "type": "string",
+                    "description": "Optional tenant ID (non-admin API keys are restricted to their own tenant).",
+                },
             },
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "selected_provider": {"type": ["string", "null"]},
+                "fallback_chain": {"type": "array", "items": {"type": "string"}},
+                "workload": {"type": "string", "enum": _WORKLOAD_VALUES},
+                "reason": {"type": "string"},
+                "estimated_cost_usd": {"type": "number"},
+                "candidates": {"type": "array", "items": {"type": "object"}},
+                "excluded": {"type": "object"},
+                "burst_triggered": {"type": "boolean"},
+                "decided_at": {"type": "string"},
+            },
+            "required": ["selected_provider", "fallback_chain", "workload", "reason", "candidates"],
         },
     },
     {
         "name": "plan_batch_optimization",
-        "description": "Split a large-volume or mixed-task batch across providers with automatic right-sizing and invocation-mode cost optimization.",
+        "title": "Plan Batch Optimization",
+        "description": "Split a large-volume or mixed-task batch across providers with automatic right-sizing and invocation-mode cost optimization. Pass either 'groups' for mixed-task batches or top-level 'count' and 'task_type' for a single-group batch.",
+        "annotations": {
+            "title": "Plan Batch Optimization",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_type": {"type": "string", "default": "lightweight_script"},
-                "count": {"type": "integer", "default": 50},
-                "avg_active_sec": {"type": "integer", "default": 5},
-                "avg_idle_sec": {"type": "integer", "default": 0},
-                "prefer_self_hosted": {"type": "boolean", "default": True},
+                "groups": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": _BATCH_GROUP_SCHEMA,
+                    "description": "List of task groups for mixed-task batch optimization. When omitted, a single group is constructed from top-level count/task_type fields.",
+                },
+                "task_type": {
+                    "type": "string",
+                    "enum": _TASK_TYPE_VALUES,
+                    "default": "lightweight_script",
+                    "description": "Task type for single-group shorthand (ignored when 'groups' is provided).",
+                },
+                "count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50000,
+                    "default": 50,
+                    "description": "Invocation count for single-group shorthand (required when 'groups' is omitted).",
+                },
+                "avg_active_sec": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 86400,
+                    "default": 5,
+                    "description": "Average active seconds per call for single-group shorthand.",
+                },
+                "avg_idle_sec": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 86400,
+                    "default": 0,
+                    "description": "Average idle seconds per call for single-group shorthand.",
+                },
+                "min_isolation": {
+                    "type": "string",
+                    "enum": _ISOLATION_VALUES,
+                    "description": "Optional minimum isolation for single-group shorthand.",
+                },
+                "privacy_zone": {
+                    "type": "string",
+                    "enum": _PRIVACY_ZONE_VALUES,
+                    "default": "public_cloud",
+                    "description": "Privacy zone for single-group shorthand.",
+                },
+                "prefer_self_hosted": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Prefer self-hosted providers when eligible.",
+                },
+                "use_free_tier_first": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Prioritize eligible free-tier capacity before paid tiers.",
+                },
+                "max_total_cost_usd": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Optional maximum total batch cost ceiling in USD.",
+                },
+                "tenant_id": {
+                    "type": "string",
+                    "description": "Optional tenant ID (non-admin API keys are restricted to their own tenant).",
+                },
             },
-            "required": ["count"],
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "plan_id": {"type": "string"},
+                "total_calls": {"type": "integer"},
+                "total_sandboxes": {"type": "integer"},
+                "shards": {"type": "array", "items": {"type": "object"}},
+                "baseline_naive_cost_usd": {"type": "number"},
+                "optimized_cost_usd": {"type": "number"},
+                "estimated_savings_usd": {"type": "number"},
+                "savings_pct": {"type": "number"},
+                "notes": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["plan_id", "total_calls", "total_sandboxes", "shards", "optimized_cost_usd"],
         },
     },
     {
         "name": "list_providers",
-        "description": "List all sandbox providers in BoxRouter with live concurrency, health, and free-tier status.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "title": "List Sandbox Providers",
+        "description": "List all sandbox providers in BoxRouter with live concurrency, health, isolation, capabilities, and free-tier status.",
+        "annotations": {
+            "title": "List Sandbox Providers",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "providers": {"type": "array", "items": {"type": "object"}},
+                "count": {"type": "integer"},
+            },
+            "required": ["providers", "count"],
+        },
     },
     {
         "name": "run_in_sandbox",
-        "description": "Spawn an ephemeral sandbox on the optimal provider, run a shell command, and auto-terminate.",
+        "title": "Run Command in Sandbox",
+        "description": "Spawn an ephemeral sandbox on the optimal provider, upload optional files, run a shell command, optionally read back generated files, and auto-terminate. Defaults to untrusted_code=true (fail-closed); pass untrusted_code=false explicitly only for trusted commands.",
+        "annotations": {
+            "title": "Run Command in Sandbox",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
-                "command": {"type": "string"},
-                "workload": {"type": "string", "default": "interactive_agent"},
-                "min_isolation": {"type": "string", "default": "process"},
-                "privacy_zone": {"type": "string", "default": "public_cloud"},
-                "files": {"type": "object"},
+                "command": {"type": "string", "minLength": 1, "description": "Shell command to execute inside the sandbox."},
+                "untrusted_code": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Treat command as untrusted code (defaults to true for fail-closed MCP execution; rejected if no provider enforces required isolation and egress policy). Set to false explicitly only for trusted commands.",
+                },
+                "task_type": {
+                    "type": "string",
+                    "enum": _TASK_TYPE_VALUES,
+                    "description": "Optional task type (untrusted_code_eval always enforces untrusted-code policy even if untrusted_code=false).",
+                },
+                "workload": {
+                    "type": "string",
+                    "enum": _WORKLOAD_VALUES,
+                    "default": "interactive_agent",
+                    "description": "Workload profile guiding routing weights.",
+                },
+                "routing_strategy": {
+                    "type": "string",
+                    "enum": _ROUTING_STRATEGY_VALUES,
+                    "default": "balanced",
+                    "description": "Routing optimization strategy.",
+                },
+                "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "default": 2, "description": "Requested vCPUs."},
+                "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "default": 4.0, "description": "Requested RAM in GB."},
+                "gpu": {"type": "string", "description": "Optional GPU model requirement."},
+                "min_isolation": {
+                    "type": "string",
+                    "enum": _ISOLATION_VALUES,
+                    "default": "process",
+                    "description": "Minimum sandbox isolation tier.",
+                },
+                "privacy_zone": {
+                    "type": "string",
+                    "enum": _PRIVACY_ZONE_VALUES,
+                    "default": "public_cloud",
+                    "description": "Required privacy / network zone.",
+                },
+                "timeout_sec": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 86400,
+                    "default": 120,
+                    "description": "Command execution timeout in seconds.",
+                },
+                "env_vars": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": "Optional environment variables (string key -> string value) passed to command execution.",
+                },
+                "files": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": "Optional map of sandbox file paths to UTF-8 text contents uploaded before command execution.",
+                },
+                "return_files": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of sandbox file paths to read back after command execution and before auto-termination (max 1 MiB per file).",
+                },
+                "tenant_id": {
+                    "type": "string",
+                    "description": "Optional tenant ID (non-admin API keys are restricted to their own tenant).",
+                },
             },
             "required": ["command"],
         },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "string"},
+                "provider_id": {"type": "string"},
+                "sandbox_id": {"type": "string"},
+                "exit_code": {"type": "integer"},
+                "stdout": {"type": "string"},
+                "stderr": {"type": "string"},
+                "duration_ms": {"type": "number"},
+                "untrusted_code": {"type": "boolean"},
+                "routing_strategy": {"type": "string", "enum": _ROUTING_STRATEGY_VALUES},
+                "task_type": {"type": ["string", "null"]},
+                "returned_files": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string"},
+                            "encoding": {"type": "string", "enum": ["utf-8", "base64"]},
+                            "size_bytes": {"type": "integer"},
+                            "error": {"type": "string"},
+                        },
+                    },
+                },
+            },
+            "required": [
+                "tenant_id",
+                "provider_id",
+                "sandbox_id",
+                "exit_code",
+                "stdout",
+                "stderr",
+                "duration_ms",
+                "untrusted_code",
+                "routing_strategy",
+                "returned_files",
+            ],
+        },
     },
 ]
+
+
+def _parse_enum(enum_cls: Type[_E], value: Any, field_name: str) -> _E:
+    if isinstance(value, enum_cls):
+        return value
+    if not isinstance(value, str):
+        allowed = ", ".join(e.value for e in enum_cls)
+        raise ValueError(f"Invalid {field_name}: expected string in [{allowed}]")
+    try:
+        return enum_cls(value)
+    except ValueError:
+        allowed = ", ".join(e.value for e in enum_cls)
+        raise ValueError(f"Invalid {field_name} '{value}'. Allowed values: {allowed}") from None
+
+
+def _parse_str_dict(value: Any, field_name: str) -> Dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Invalid {field_name}: expected an object mapping strings to strings")
+    out: Dict[str, str] = {}
+    for k, v in value.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise ValueError(f"Invalid {field_name}: keys and values must be strings")
+        out[k] = v
+    return out
 
 
 class BoxRouterMCPServer:
@@ -84,12 +453,14 @@ class BoxRouterMCPServer:
         api_keys: Optional[Dict[str, str]] = None,
         require_auth: Optional[bool] = None,
         key_manager: Optional[APIKeyManager] = None,
+        default_api_key: Optional[str] = None,
     ) -> None:
         """
         api_keys maps raw API key -> tenant spec (same format as the HTTP API).
         When require_auth is true, tools/list and tools/call are rejected until the
-        client authenticates. Authentication happens in initialize via params.apiKey
-        (or params._meta.boxrouterApiKey), or per request via params._meta.boxrouterApiKey.
+        client authenticates. Authentication happens in initialize via params.apiKey,
+        params._meta.boxrouterApiKey, or the process-level BOXROUTER_API_KEY env var
+        (default_api_key), or per request via params._meta.boxrouterApiKey.
         When require_auth is None, auth is required if any API keys are configured or
         BOXROUTER_ENV is production.
         """
@@ -104,6 +475,11 @@ class BoxRouterMCPServer:
         self._authenticated = not self.require_auth
         self.principal: Optional[AuthPrincipal] = None
         self.principal_tenant: Optional[str] = None
+        if default_api_key is None:
+            env_key = os.environ.get("BOXROUTER_API_KEY", "").strip()
+            self._default_api_key: Optional[str] = env_key or None
+        else:
+            self._default_api_key = default_api_key.strip() or None
 
     def _session_principal(self) -> Optional[AuthPrincipal]:
         """Principal established at initialize, if its key is still usable.
@@ -126,13 +502,31 @@ class BoxRouterMCPServer:
         return self.key_manager.authenticate(presented)
 
     @staticmethod
-    def _presented_key(params: Dict[str, Any]) -> Any:
+    def _presented_key_with_presence(params: Dict[str, Any]) -> Tuple[bool, Any]:
         if "apiKey" in params:
-            return params.get("apiKey")
+            return True, params.get("apiKey")
         meta = params.get("_meta")
-        if isinstance(meta, dict):
-            return meta.get("boxrouterApiKey")
-        return None
+        if isinstance(meta, dict) and "boxrouterApiKey" in meta:
+            return True, meta.get("boxrouterApiKey")
+        return False, None
+
+    @staticmethod
+    def _presented_key(params: Dict[str, Any]) -> Any:
+        _, key = BoxRouterMCPServer._presented_key_with_presence(params)
+        return key
+
+    def _resolve_presented_or_default_key(self, params: Dict[str, Any]) -> Any:
+        explicit, key = self._presented_key_with_presence(params)
+        if explicit:
+            return key
+        return self._default_api_key
+
+    @staticmethod
+    def _negotiate_protocol_version(params: Dict[str, Any]) -> str:
+        requested = params.get("protocolVersion")
+        if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
+            return requested
+        return LATEST_PROTOCOL_VERSION
 
     def _auth_error(self, req_id: Any) -> Dict[str, Any]:
         return {
@@ -144,11 +538,15 @@ class BoxRouterMCPServer:
     def handle_request(self, message: Dict[str, Any]) -> Dict[str, Any]:
         req_id = message.get("id")
         method = message.get("method", "")
-        params = message.get("params") or {}
+        raw_params = message.get("params")
+        params: Dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
         if method == "initialize":
             if self.require_auth:
-                principal = self._match_key(self._presented_key(params if isinstance(params, dict) else {}))
+                principal = self._match_key(self._resolve_presented_or_default_key(params))
                 if principal is None:
                     self._authenticated = False
                     self.principal = None
@@ -157,13 +555,23 @@ class BoxRouterMCPServer:
                 self._authenticated = True
                 self.principal = principal
                 self.principal_tenant = principal.tenant_id
+            negotiated_version = self._negotiate_protocol_version(params)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "boxrouter-mcp", "version": "0.2.0"},
+                    "protocolVersion": negotiated_version,
+                    "serverInfo": {
+                        "name": "boxrouter-mcp",
+                        "title": "BoxRouter",
+                        "version": BOXROUTER_VERSION,
+                    },
                     "capabilities": {"tools": {}},
+                    "instructions": (
+                        "BoxRouter sandbox control plane. explain_route, plan_batch_optimization, "
+                        "and list_providers are read-only. run_in_sandbox executes shell commands "
+                        "and defaults to untrusted_code=true (fail-closed under restricted egress)."
+                    ),
                 },
             }
 
@@ -177,7 +585,7 @@ class BoxRouterMCPServer:
                 self._authenticated = False
         request_principal: Optional[AuthPrincipal] = self.principal
         if method in ("tools/list", "tools/call") and self.require_auth and not self._authenticated:
-            per_request = self._presented_key(params if isinstance(params, dict) else {})
+            per_request = self._resolve_presented_or_default_key(params)
             request_principal = self._match_key(per_request)
             if request_principal is None:
                 return self._auth_error(req_id)
@@ -187,14 +595,26 @@ class BoxRouterMCPServer:
 
         if method == "tools/call":
             name = params.get("name")
-            args = params.get("arguments") or {}
+            args = params.get("arguments")
+            if args is None:
+                args = {}
+            elif not isinstance(args, dict):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": "Error: tool arguments must be a JSON object"}],
+                        "isError": True,
+                    },
+                }
             try:
-                output = self._dispatch_tool(name, args, request_principal)
+                output, structured = self._dispatch_tool_structured(name, args, request_principal)
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
                         "content": [{"type": "text", "text": json.dumps(output, indent=2)}],
+                        "structuredContent": structured,
                         "isError": False,
                     },
                 }
@@ -226,6 +646,65 @@ class BoxRouterMCPServer:
             raise PermissionError("Forbidden: this API key cannot act on behalf of another tenant")
         return principal.tenant_id
 
+    def _build_batch_groups(self, args: Dict[str, Any]) -> List[BatchTaskGroup]:
+        raw_groups = args.get("groups")
+        if raw_groups is not None:
+            if not isinstance(raw_groups, list) or len(raw_groups) == 0:
+                raise ValueError("Invalid groups: expected a non-empty array of task group objects")
+            groups: List[BatchTaskGroup] = []
+            for idx, item in enumerate(raw_groups):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Invalid groups[{idx}]: expected an object")
+                if "count" not in item:
+                    raise ValueError(f"Invalid groups[{idx}]: 'count' is required")
+                raw_min_iso = item.get("min_isolation")
+                groups.append(
+                    BatchTaskGroup(
+                        group_id=str(item.get("group_id") or f"group_{idx + 1}"),
+                        task_type=_parse_enum(TaskType, item.get("task_type", "lightweight_script"), f"groups[{idx}].task_type"),
+                        count=int(item["count"]),
+                        avg_active_sec=int(item.get("avg_active_sec", 5)),
+                        avg_idle_sec=int(item.get("avg_idle_sec", 0)),
+                        vcpu=int(item["vcpu"]) if item.get("vcpu") is not None else None,
+                        ram_gb=float(item["ram_gb"]) if item.get("ram_gb") is not None else None,
+                        gpu=str(item["gpu"]) if item.get("gpu") is not None else None,
+                        min_isolation=_parse_enum(IsolationLevel, raw_min_iso, f"groups[{idx}].min_isolation")
+                        if raw_min_iso is not None
+                        else None,
+                        privacy_zone=_parse_enum(PrivacyZone, item.get("privacy_zone", "public_cloud"), f"groups[{idx}].privacy_zone"),
+                        allow_sandbox_reuse=bool(item["allow_sandbox_reuse"])
+                        if item.get("allow_sandbox_reuse") is not None
+                        else None,
+                        calls_per_reused_sandbox=int(item.get("calls_per_reused_sandbox", 10)),
+                    )
+                )
+            return groups
+
+        if "count" not in args:
+            raise ValueError("Either 'groups' or 'count' must be provided")
+        raw_min_iso = args.get("min_isolation")
+        return [
+            BatchTaskGroup(
+                group_id="mcp_batch",
+                task_type=_parse_enum(TaskType, args.get("task_type", "lightweight_script"), "task_type"),
+                count=int(args["count"]),
+                avg_active_sec=int(args.get("avg_active_sec", 5)),
+                avg_idle_sec=int(args.get("avg_idle_sec", 0)),
+                min_isolation=_parse_enum(IsolationLevel, raw_min_iso, "min_isolation")
+                if raw_min_iso is not None
+                else None,
+                privacy_zone=_parse_enum(PrivacyZone, args.get("privacy_zone", "public_cloud"), "privacy_zone"),
+            )
+        ]
+
+    def _dispatch_tool_structured(
+        self, name: str, args: Dict[str, Any], principal: Optional[AuthPrincipal] = None
+    ) -> Tuple[Any, Dict[str, Any]]:
+        output = self._dispatch_tool(name, args, principal)
+        if name == "list_providers":
+            return output, {"providers": output, "count": len(output)}
+        return output, output
+
     def _dispatch_tool(self, name: str, args: Dict[str, Any], principal: Optional[AuthPrincipal] = None) -> Any:
         tenant_id = self._resolve_tenant(args, principal)
 
@@ -235,42 +714,109 @@ class BoxRouterMCPServer:
         if name == "explain_route":
             raw_task_type = args.get("task_type")
             req = SandboxRequest(
-                workload=WorkloadProfile(args.get("workload", "interactive_agent")),
+                workload=_parse_enum(WorkloadProfile, args.get("workload", "interactive_agent"), "workload"),
+                routing_strategy=_parse_enum(
+                    RoutingStrategy, args.get("routing_strategy", "balanced"), "routing_strategy"
+                ),
                 vcpu=int(args.get("vcpu", 2)),
                 ram_gb=float(args.get("ram_gb", 4.0)),
                 gpu=args.get("gpu"),
-                min_isolation=IsolationLevel(args.get("min_isolation", "process")),
-                privacy_zone=PrivacyZone(args.get("privacy_zone", "public_cloud")),
+                min_isolation=_parse_enum(IsolationLevel, args.get("min_isolation", "process"), "min_isolation"),
+                privacy_zone=_parse_enum(PrivacyZone, args.get("privacy_zone", "public_cloud"), "privacy_zone"),
                 required_capabilities=list(args.get("required_capabilities", [])),
-                task_type=TaskType(raw_task_type) if raw_task_type else None,
+                task_type=_parse_enum(TaskType, raw_task_type, "task_type") if raw_task_type else None,
                 untrusted_code=bool(args.get("untrusted_code", False)),
             )
             return self.router.explain_route(req, tenant_id=tenant_id).model_dump(mode="json")
 
         if name == "plan_batch_optimization":
+            groups = self._build_batch_groups(args)
+            max_cost = args.get("max_total_cost_usd")
             req = BatchRequest(
-                groups=[
-                    BatchTaskGroup(
-                        group_id="mcp_batch",
-                        task_type=TaskType(args.get("task_type", "lightweight_script")),
-                        count=int(args.get("count", 50)),
-                        avg_active_sec=int(args.get("avg_active_sec", 5)),
-                        avg_idle_sec=int(args.get("avg_idle_sec", 0)),
-                    )
-                ],
+                groups=groups,
                 prefer_self_hosted=bool(args.get("prefer_self_hosted", True)),
+                use_free_tier_first=bool(args.get("use_free_tier_first", True)),
+                max_total_cost_usd=float(max_cost) if max_cost is not None else None,
             )
             return self.router.plan_batch(req, tenant_id=tenant_id).model_dump(mode="json")
 
         if name == "run_in_sandbox":
-            req = SandboxRequest(
-                workload=WorkloadProfile(args.get("workload", "interactive_agent")),
-                min_isolation=IsolationLevel(args.get("min_isolation", "process")),
-                privacy_zone=PrivacyZone(args.get("privacy_zone", "public_cloud")),
-                files=dict(args.get("files", {})),
+            command = args.get("command")
+            if not isinstance(command, str) or not command.strip():
+                raise ValueError("Invalid command: expected a non-empty string")
+
+            raw_task_type = args.get("task_type")
+            # Fail-closed default: MCP agent commands are treated as untrusted unless
+            # the caller explicitly passes untrusted_code=False (and task_type is not
+            # untrusted_code_eval, which apply_task_type_security enforces regardless).
+            raw_untrusted = args.get("untrusted_code", True)
+            if not isinstance(raw_untrusted, bool):
+                raise ValueError("Invalid untrusted_code: expected a boolean")
+
+            timeout_sec = int(args.get("timeout_sec", 120))
+            if timeout_sec < 1 or timeout_sec > 86400:
+                raise ValueError("Invalid timeout_sec: must be between 1 and 86400")
+
+            env_vars = _parse_str_dict(args.get("env_vars"), "env_vars")
+            files = _parse_str_dict(args.get("files"), "files")
+
+            raw_return_files = args.get("return_files")
+            return_files: List[str] = []
+            if raw_return_files is not None:
+                if not isinstance(raw_return_files, list) or not all(
+                    isinstance(p, str) and p.strip() for p in raw_return_files
+                ):
+                    raise ValueError("Invalid return_files: expected an array of non-empty file path strings")
+                return_files = list(raw_return_files)
+
+            routing_strategy = _parse_enum(
+                RoutingStrategy, args.get("routing_strategy", "balanced"), "routing_strategy"
             )
+            task_type = _parse_enum(TaskType, raw_task_type, "task_type") if raw_task_type else None
+
+            req = SandboxRequest(
+                workload=_parse_enum(WorkloadProfile, args.get("workload", "interactive_agent"), "workload"),
+                routing_strategy=routing_strategy,
+                task_type=task_type,
+                vcpu=int(args.get("vcpu", 2)),
+                ram_gb=float(args.get("ram_gb", 4.0)),
+                gpu=args.get("gpu"),
+                min_isolation=_parse_enum(IsolationLevel, args.get("min_isolation", "process"), "min_isolation"),
+                privacy_zone=_parse_enum(PrivacyZone, args.get("privacy_zone", "public_cloud"), "privacy_zone"),
+                untrusted_code=raw_untrusted,
+                files=files,
+            )
+            effective_req = apply_task_type_security(req)
+            effective_untrusted = bool(effective_req.untrusted_code)
+
+            returned_files: Dict[str, Dict[str, Any]] = {}
             with self.router.spawn(req, tenant_id=tenant_id) as box:
-                res = box.exec(args["command"])
+                res = box.exec(command, timeout_sec=timeout_sec, env_vars=env_vars or None)
+                for path in return_files:
+                    try:
+                        raw = box.download_file(path)
+                        if len(raw) > MAX_RETURN_FILE_BYTES:
+                            returned_files[path] = {
+                                "error": f"File exceeds max return size ({len(raw)} > {MAX_RETURN_FILE_BYTES} bytes)",
+                                "size_bytes": len(raw),
+                            }
+                            continue
+                        try:
+                            text = raw.decode("utf-8")
+                            returned_files[path] = {
+                                "content": text,
+                                "encoding": "utf-8",
+                                "size_bytes": len(raw),
+                            }
+                        except UnicodeDecodeError:
+                            returned_files[path] = {
+                                "content": base64.b64encode(raw).decode("ascii"),
+                                "encoding": "base64",
+                                "size_bytes": len(raw),
+                            }
+                    except Exception as exc:
+                        returned_files[path] = {"error": str(exc)}
+
                 return {
                     "tenant_id": tenant_id,
                     "provider_id": box.provider_id,
@@ -279,6 +825,10 @@ class BoxRouterMCPServer:
                     "stdout": res.stdout,
                     "stderr": res.stderr,
                     "duration_ms": res.duration_ms,
+                    "untrusted_code": effective_untrusted,
+                    "routing_strategy": routing_strategy.value,
+                    "task_type": effective_req.task_type.value if effective_req.task_type else None,
+                    "returned_files": returned_files,
                 }
 
         raise ValueError(f"Unknown tool: {name}")

@@ -83,7 +83,7 @@ class TestApiAndMcp(unittest.TestCase):
             "method": "tools/call",
             "params": {
                 "name": "run_in_sandbox",
-                "arguments": {"command": "echo mcp_ok"},
+                "arguments": {"command": "echo mcp_ok", "untrusted_code": False},
             },
         })
         self.assertFalse(call_resp["result"]["isError"])

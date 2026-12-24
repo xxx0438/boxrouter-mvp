@@ -133,7 +133,8 @@ class TestMcpTenantScope(unittest.TestCase):
     def run_as(self, key, args):
         srv = BoxRouterMCPServer(self.router, api_keys=self.KEYS)
         self.assertIn("result", call(srv, "initialize", {"apiKey": key}))
-        return call(srv, "tools/call", {"name": "run_in_sandbox", "arguments": args})
+        call_args = {"untrusted_code": False, **args}
+        return call(srv, "tools/call", {"name": "run_in_sandbox", "arguments": call_args})
 
     def test_sandbox_runs_as_key_tenant(self):
         resp = self.run_as("key-a", {"command": "echo hi"})
@@ -163,14 +164,14 @@ class TestMcpTenantScope(unittest.TestCase):
         srv = BoxRouterMCPServer(self.router, api_keys=self.KEYS)
         resp = call(srv, "tools/call", {
             "name": "run_in_sandbox",
-            "arguments": {"command": "echo hi"},
+            "arguments": {"command": "echo hi", "untrusted_code": False},
             "_meta": {"boxrouterApiKey": "key-b"},
         })
         out = json.loads(resp["result"]["content"][0]["text"])
         self.assertEqual(out["tenant_id"], "tenant_b")
         denied = call(srv, "tools/call", {
             "name": "run_in_sandbox",
-            "arguments": {"command": "echo hi", "tenant_id": "tenant_a"},
+            "arguments": {"command": "echo hi", "tenant_id": "tenant_a", "untrusted_code": False},
             "_meta": {"boxrouterApiKey": "key-b"},
         })
         self.assertTrue(denied["result"]["isError"])

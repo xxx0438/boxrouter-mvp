@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from boxrouter.adapters.base import AdapterError, ProviderAdapter
+from boxrouter.spawn_marker import current_spawn_marker
 from boxrouter.models import ExecResult, IsolationLevel, ProviderSpec, SandboxRequest
 
 
@@ -72,7 +73,10 @@ class LocalProcessAdapter(ProviderAdapter):
                 f"cannot satisfy min_isolation={request.min_isolation.value}"
             )
 
-        native_id = f"local_{uuid.uuid4().hex[:10]}"
+        # Session-resume rebuilds pre-persist a marker directory name so a crash
+        # before save_sandbox still leaves a provider-side resource that recovery
+        # can find. Only honoured for the strict marker format.
+        native_id = current_spawn_marker() or f"local_{uuid.uuid4().hex[:10]}"
         ws = (self._base_dir / native_id).resolve()
         ws.mkdir(parents=True, exist_ok=True)
         self._workspaces[native_id] = ws
@@ -146,8 +150,17 @@ class LocalProcessAdapter(ProviderAdapter):
         snap_dir = self._base_dir / "_snapshots"
         snap_dir.mkdir(parents=True, exist_ok=True)
         archive = snap_dir / f"{snap_id}.tar.gz"
-        with tarfile.open(archive, "w:gz") as tar:
-            tar.add(root, arcname=".")
+        # Write to a private temp file and rename into place so a concurrent
+        # snapshot with the same name (another process shares this directory)
+        # never exposes a truncated or empty archive to restore_snapshot.
+        tmp_archive = snap_dir / f".{snap_id}.{uuid.uuid4().hex}.tmp"
+        try:
+            with tarfile.open(tmp_archive, "w:gz") as tar:
+                tar.add(root, arcname=".")
+            os.replace(tmp_archive, archive)
+        finally:
+            if tmp_archive.exists():
+                tmp_archive.unlink()
         return snap_id
 
     def restore_snapshot(self, provider_sandbox_id: str, snapshot_id: str) -> None:
@@ -182,5 +195,45 @@ class LocalProcessAdapter(ProviderAdapter):
     def terminate(self, provider_sandbox_id: str) -> None:
         root = self._workspaces.pop(provider_sandbox_id, None)
         self._env_store.pop(provider_sandbox_id, None)
+        if root is None and provider_sandbox_id:
+            # Cross-process terminate: the directory was created by another process,
+            # so it is not in this process's _workspaces. Remove it by its native id,
+            # but only if it is a direct child directory of the sandbox base dir.
+            if (
+                "/" not in provider_sandbox_id
+                and "\\" not in provider_sandbox_id
+                and provider_sandbox_id not in (".", "..", "_snapshots")
+                and provider_sandbox_id.startswith("local_")
+            ):
+                candidate = self._base_dir / provider_sandbox_id
+                if (
+                    candidate.is_dir()
+                    and not candidate.is_symlink()
+                    and candidate.resolve().parent == self._base_dir
+                ):
+                    root = candidate
         if root and root.exists():
             shutil.rmtree(root, ignore_errors=True)
+
+    def marker_directory_exists(self, marker: str) -> bool:
+        from boxrouter.spawn_marker import is_valid_marker
+
+        return is_valid_marker(marker) and (self._base_dir / marker).exists()
+
+    def discard_unrecorded_marker(self, marker: str) -> bool:
+        """Remove a marker directory left by a resume rebuild that was never recorded."""
+        from boxrouter.spawn_marker import is_valid_marker
+
+        if not is_valid_marker(marker):
+            return False
+        candidate = self._base_dir / marker
+        self._workspaces.pop(marker, None)
+        self._env_store.pop(marker, None)
+        if (
+            candidate.is_dir()
+            and not candidate.is_symlink()
+            and candidate.resolve().parent == self._base_dir
+        ):
+            shutil.rmtree(candidate, ignore_errors=True)
+            return not candidate.exists()
+        return False

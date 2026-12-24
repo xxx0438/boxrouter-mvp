@@ -186,6 +186,16 @@ class SessionManager:
                 );
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS spawn_provider_intents (
+                    planned_sandbox_id TEXT PRIMARY KEY,
+                    provider_id TEXT NOT NULL,
+                    provider_marker TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             sess_cols = {r[1] for r in conn.execute("PRAGMA table_info(agent_sessions)").fetchall()}
             for col, ddl in (
                 ("project_id", "TEXT NOT NULL DEFAULT 'default'"),
@@ -759,6 +769,14 @@ class SessionManager:
                     self._router.terminate(orphan_sbx, reason="session_resume_abandoned")
                 except Exception:
                     pass
+            if new_state == SessionState.PAUSED.value and row.get("resume_sandbox_id"):
+                # Remaining spawn window: adapter.spawn returned but save_sandbox never ran,
+                # so there is no sandbox row. Use the provider-side marker persisted before
+                # spawn (local-directory backed providers only) to remove the resource.
+                try:
+                    self._router.discard_unrecorded_spawn_marker(str(row["resume_sandbox_id"]))
+                except Exception:
+                    pass
             try:
                 store.log_event(
                     action="session_resume_recovered",
@@ -917,6 +935,7 @@ class SessionManager:
                             duration_sec=max(1.0, float(req.timeout_sec)),
                             vcpu=sess.vcpu,
                             gpu_hours=gpu_hours,
+                            release_reservation_ids=[resume_res_id],
                         )
                     finally:
                         self._router.finops.release_budget_reservation(resume_res_id)

@@ -252,9 +252,9 @@ class WarmSandboxPool:
                             duration_sec=max(1.0, float(request.timeout_sec)),
                             vcpu=request.vcpu,
                             gpu_hours=gpu_hours,
+                            # Release the reservation this cost replaces atomically with the insert.
+                            release_reservation_ids=[task_res_id, pool_res_id],
                         )
-                        if task_res_id:
-                            self._router.finops.release_budget_reservation(task_res_id)
                         return hit_session
                     self._router.store.pool_transition(sid, PoolState.TERMINATED, clear_lease=True)
             finally:
@@ -294,9 +294,14 @@ class WarmSandboxPool:
             lease_owner=owner,
             lease_expires_at=now + timedelta(seconds=self._default_lease_ttl_sec),
         )
-        self._router.store._conn.execute(
-            "UPDATE pool_entries SET uses = 1 WHERE sandbox_id = ?", (session.sandbox_id,)
-        )
+        # The shared SQLite connection is only safe for concurrent threads while
+        # store._lock is held; an unlocked execute here raced other workers and
+        # raised "bad parameter or other API misuse" after the spawn cost was
+        # already recorded, which then failed the task's retry on budget.
+        with self._router.store._lock:
+            self._router.store._conn.execute(
+                "UPDATE pool_entries SET uses = 1 WHERE sandbox_id = ?", (session.sandbox_id,)
+            )
         return session
 
     def verify_and_clean_workspace(self, session: "SandboxSession") -> bool:

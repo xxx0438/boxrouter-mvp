@@ -7,7 +7,7 @@ import math
 import uuid
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
 from pydantic import Field
 
@@ -565,9 +565,25 @@ class FinOpsEngine:
         gpu_hours: float = 0.0,
         window_start: Optional[str] = None,
         window_end: Optional[str] = None,
+        release_reservation_ids: Optional[Iterable[Optional[str]]] = None,
     ) -> str:
+        """Record a cost.
+
+        ``release_reservation_ids``: budget reservations that this cost replaces. They are
+        deleted while still holding the store lock right after the cost row is inserted, so a
+        concurrent budget check can never count both the new cost record and the reservation
+        it replaces (which would transiently over-count daily tasks and wrongly reject a
+        task of a job that is exactly at its daily task limit).
+        """
         if task_id is None:
             task_id = current_resume_cost_tag()
+        release_ids = [r for r in (release_reservation_ids or []) if r]
+
+        def _release_locked() -> None:
+            for rid in dict.fromkeys(release_ids):
+                self.store._conn.execute(
+                    "DELETE FROM finops_budget_reservations WHERE reservation_id = ?", (rid,)
+                )
         rec_id = f"cost_{uuid.uuid4().hex[:12]}"
         pt = self.get_active_price_table(provider_id)
         pt_ver = pt.version_id if pt else f"pt_{provider_id}_v1"
@@ -593,6 +609,7 @@ class FinOpsEngine:
                     "SELECT record_id FROM finops_cost_records WHERE task_id = ? AND tenant_id = ? LIMIT 1",
                     (task_id, tenant_id),
                 ).fetchone()
+                _release_locked()
                 return str(existing["record_id"])
             self.store._conn.execute(
                 """
@@ -627,6 +644,7 @@ class FinOpsEngine:
                     now_iso,
                 ),
             )
+            _release_locked()
         return rec_id
 
     def delete_resume_cost_record(

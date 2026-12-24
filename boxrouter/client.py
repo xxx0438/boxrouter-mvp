@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from boxrouter.adapters import AdapterError, ProviderAdapter, create_adapter
+from boxrouter.adapters.cloud import BaseCloudAdapter
+from boxrouter.adapters.local import LocalProcessAdapter
 from boxrouter.async_engine import AsyncConcurrencyEngine
 from boxrouter.batch_optimizer import BatchCostOptimizer
 from boxrouter.governance import GovernanceStore, TTLReaper
@@ -32,6 +34,7 @@ from boxrouter.models import (
 )
 from boxrouter.pool import WarmSandboxPool
 from boxrouter.task_transfer import bound_task_reservation, planned_resume_sandbox_id
+from boxrouter.spawn_marker import bind_spawn_marker, marker_for_planned_sandbox
 from boxrouter.registry import ProviderRegistry
 from boxrouter.router import WorkloadAwareRouter
 from boxrouter.scheduler import DurableScheduler
@@ -475,6 +478,8 @@ class BoxRouter:
             t0 = time.perf_counter()
             raw_secrets: List[str] = []
             lease_bound = False
+            spawn_marker = None
+            planned_for_marker = None
             try:
                 spawn_req = req
                 if req.secret_refs:
@@ -483,7 +488,14 @@ class BoxRouter:
                     )
                     spawn_req = req.model_copy(deep=True)
                     spawn_req.env_vars = {**req.env_vars, **resolved_env}
-                native_id = adapter.spawn(spawn_req)
+                # Remaining spawn window: for a session-resume rebuild on a local-directory
+                # backed provider, persist a provider-side marker (the directory name the
+                # local adapter will use) BEFORE adapter.spawn, so a crash before
+                # save_sandbox still leaves something recovery can find.
+                planned_for_marker = planned_resume_sandbox_id()
+                spawn_marker = self._prepare_resume_spawn_marker(pid, adapter)
+                with bind_spawn_marker(spawn_marker):
+                    native_id = adapter.spawn(spawn_req)
                 cold_start_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 self.registry.record_success(pid, cold_start_ms=cold_start_ms)
                 tt_label = req.task_type.value if req.task_type else req.workload.value
@@ -532,6 +544,16 @@ class BoxRouter:
                     metadata=req.metadata,
                 )
                 self.store.save_sandbox(record)
+                if spawn_marker:
+                    # The sandbox row now carries the provider id; the intent is no longer needed.
+                    try:
+                        with self.store._lock:
+                            self.store._conn.execute(
+                                "DELETE FROM spawn_provider_intents WHERE provider_marker = ?",
+                                (spawn_marker,),
+                            )
+                    except Exception:
+                        pass
                 self.finops.record_execution_cost(
                     tenant_id=tenant_id,
                     provider_id=pid,
@@ -545,11 +567,10 @@ class BoxRouter:
                     duration_sec=max(1.0, cold_start_ms / 1000.0),
                     vcpu=req.vcpu,
                     gpu_hours=req_gpu_hours,
+                    # Release the reservations this cost replaces atomically with the insert.
+                    release_reservation_ids=[budget_res_id, task_res_id],
                 )
-                self.finops.release_budget_reservation(budget_res_id)
                 budget_res_id = None
-                if task_res_id:
-                    self.finops.release_budget_reservation(task_res_id)
                 self.store.log_event(
                     action="spawn",
                     tenant_id=tenant_id,
@@ -570,6 +591,10 @@ class BoxRouter:
                 )
                 return SandboxSession(self, record)
             except Exception as exc:
+                if spawn_marker and planned_for_marker:
+                    # adapter.spawn (or a later step) failed in this process: remove the marker
+                    # directory if no sandbox row was recorded for it.
+                    self.discard_unrecorded_spawn_marker(planned_for_marker)
                 non_budget_failures += 1
                 self._release_attempt_reservation(budget_res_id, task_res_id)
                 budget_res_id = None
@@ -784,6 +809,78 @@ class BoxRouter:
             details={"snapshot_id": snap_id},
         )
         return snap_id
+
+    def _prepare_resume_spawn_marker(self, provider_id: str, adapter: Any) -> Optional[str]:
+        planned = planned_resume_sandbox_id()
+        marker = marker_for_planned_sandbox(planned)
+        if not marker or self._local_marker_adapter(adapter) is None:
+            return None
+        try:
+            with self.store._lock:
+                self.store._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO spawn_provider_intents
+                        (planned_sandbox_id, provider_id, provider_marker, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (planned, provider_id, marker, datetime.now(timezone.utc).isoformat()),
+                )
+        except Exception:
+            # Without a persisted marker the behaviour is the previous one (known window).
+            return None
+        return marker
+
+    @staticmethod
+    def _local_marker_adapter(adapter: Any) -> Optional[Any]:
+        """Return the LocalProcessAdapter that backs this adapter, if any."""
+        if isinstance(adapter, LocalProcessAdapter):
+            return adapter
+        if isinstance(adapter, BaseCloudAdapter) and getattr(adapter, "is_simulated_runtime", False):
+            try:
+                return adapter._get_sim()
+            except Exception:
+                return None
+        return None
+
+    def discard_unrecorded_spawn_marker(self, planned_sandbox_id: str) -> bool:
+        """Remove the provider-side marker of a resume rebuild that has no sandbox row.
+
+        Only acts when no sandbox row exists for ``planned_sandbox_id`` and no sandbox row
+        references the marker, so a recorded (possibly live) sandbox is never touched.
+        """
+        try:
+            with self.store._lock:
+                intent = self.store._conn.execute(
+                    "SELECT provider_id, provider_marker FROM spawn_provider_intents WHERE planned_sandbox_id = ?",
+                    (planned_sandbox_id,),
+                ).fetchone()
+                if intent is None:
+                    return False
+                recorded = self.store._conn.execute(
+                    "SELECT 1 FROM sandboxes WHERE sandbox_id = ? OR provider_sandbox_id LIKE ? LIMIT 1",
+                    (planned_sandbox_id, "%" + intent["provider_marker"]),
+                ).fetchone()
+            if recorded is not None:
+                return False
+            adapter = self._adapters.get(intent["provider_id"])
+            local = self._local_marker_adapter(adapter) if adapter is not None else None
+            removed = bool(local.discard_unrecorded_marker(intent["provider_marker"])) if local else False
+            if local is not None and not removed and local.marker_directory_exists(intent["provider_marker"]):
+                # Directory is still there: keep the intent so a later recovery can retry.
+                return False
+            if removed:
+                self.store.log_event(
+                    action="session_resume_unrecorded_spawn_cleaned",
+                    provider_id=intent["provider_id"],
+                    details={"planned_sandbox_id": planned_sandbox_id, "provider_marker": intent["provider_marker"]},
+                )
+            with self.store._lock:
+                self.store._conn.execute(
+                    "DELETE FROM spawn_provider_intents WHERE planned_sandbox_id = ?", (planned_sandbox_id,)
+                )
+            return removed
+        except Exception:
+            return False
 
     def terminate(self, sandbox_id: str, reason: str = "client_terminated") -> SandboxRecord:
         with self._lock:

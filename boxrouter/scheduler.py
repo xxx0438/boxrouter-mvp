@@ -581,6 +581,7 @@ class DurableScheduler:
                     duration_sec=runtime_sec,
                     vcpu=t.vcpu,
                     gpu_hours=(runtime_sec / 3600.0) if t.gpu else 0.0,
+                    release_reservation_ids=[f"bres_tsk_{t.task_id}", active_res_ids.get(t.task_id)],
                 )
                 _release_task_res(t.task_id)
                 self._finalize_task(
@@ -758,6 +759,7 @@ class DurableScheduler:
                             duration_sec=runtime_sec,
                             vcpu=task.vcpu,
                             gpu_hours=(runtime_sec / 3600.0) if task.gpu else 0.0,
+                            release_reservation_ids=[task_res_id, active_batch_res_id],
                         )
                         if active_batch_res_id and active_batch_res_id != task_res_id:
                             self._router.finops.release_budget_reservation(active_batch_res_id)

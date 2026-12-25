@@ -165,6 +165,7 @@ class TenantPolicyRule(CompatBaseModel):
     max_cost_per_request_usd: Optional[float] = None
     require_pinned_image_digest: bool = False
     default_egress: EgressPolicy = Field(default_factory=EgressPolicy)
+    allowed_providers: Optional[List[str]] = None
     denied_providers: List[str] = Field(default_factory=list)
 
 
@@ -210,7 +211,12 @@ class PolicyEngine:
         self._router.store.log_event(
             action="policy_updated",
             tenant_id=tenant_id,
-            details={"version": rule.version, "egress_mode": rule.default_egress.mode.value},
+            details={
+                "version": rule.version,
+                "egress_mode": rule.default_egress.mode.value,
+                "allowed_providers": rule.allowed_providers,
+                "denied_providers": rule.denied_providers,
+            },
         )
         return rule
 
@@ -273,6 +279,8 @@ class PolicyEngine:
             reasons: List[str] = []
             if spec.id in rule.denied_providers or spec.id in request.deny_providers:
                 reasons.append("provider_denied_by_policy")
+            if rule.allowed_providers is not None and spec.id not in rule.allowed_providers:
+                reasons.append("provider_not_in_tenant_allowlist")
             if request.allow_providers is not None and spec.id not in request.allow_providers:
                 reasons.append("not_in_allow_providers")
             if request.privacy_zone not in spec.privacy_zones:

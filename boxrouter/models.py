@@ -374,6 +374,9 @@ class SandboxRequest(CompatBaseModel):
     # Required provider-side failure recovery behaviour (e.g. "restart").
     # Providers whose recovery behaviour is unknown are rejected (fail closed).
     required_failure_recovery: Optional[str] = None
+    # Hard region constraint: when set, only providers whose region matches one
+    # of the listed regions are eligible.
+    required_regions: Optional[List[str]] = None
 
 
 class BatchTaskGroup(CompatBaseModel):

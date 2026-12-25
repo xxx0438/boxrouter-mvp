@@ -20,6 +20,7 @@ from boxrouter.adapters.base import AdapterError
 from boxrouter.client import BoxRouter, NoEligibleProviderError
 from boxrouter.models import BatchRequest, SandboxRequest, SandboxState, TaskStatus
 from boxrouter.policy import EgressPolicy, PolicyViolationError, TenantPolicyRule, evaluate_egress
+from boxrouter.profiles import EnvironmentProfile
 from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore, open_api_key_store, redact_text
 from boxrouter.vault import is_production_env
 
@@ -37,6 +38,20 @@ class FileUploadPayload(BaseModel):
 
 class SnapshotPayload(BaseModel):
     name: Optional[str] = None
+
+
+class BYOKCredentialPayload(BaseModel):
+    provider_id: str
+    api_key: str
+    api_secret: Optional[str] = None
+
+
+class ProfileCompilePayload(BaseModel):
+    provider_ids: Optional[list[str]] = None
+
+
+class ProfileSpawnPayload(BaseModel):
+    overrides: Optional[Dict[str, Any]] = None
 
 
 class PrewarmPayload(BaseModel):
@@ -598,6 +613,38 @@ def create_app(
         except (AdapterError, NotImplementedError) as exc:
             raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
 
+    @app.post("/v1/sandboxes/{sandbox_id}/pause")
+    def pause_sandbox(
+        sandbox_id: str, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        rec = app.state.router.store.get_sandbox(sandbox_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.store.get_sandbox(sandbox_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Sandbox not found")
+        try:
+            updated = app.state.router.pause(sandbox_id)
+            return updated.model_dump(mode="json")
+        except (AdapterError, NotImplementedError) as exc:
+            raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.post("/v1/sandboxes/{sandbox_id}/resume")
+    def resume_sandbox(
+        sandbox_id: str, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        rec = app.state.router.store.get_sandbox(sandbox_id, tenant_id=principal.tenant_id)
+        if not rec:
+            if app.state.router.store.get_sandbox(sandbox_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=404, detail="Sandbox not found")
+        try:
+            updated = app.state.router.resume(sandbox_id)
+            return updated.model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
+        except (AdapterError, NotImplementedError) as exc:
+            raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
+
     @app.delete("/v1/sandboxes/{sandbox_id}")
     def terminate_sandbox(
         sandbox_id: str, principal: AuthPrincipal = Depends(require_principal)
@@ -1011,6 +1058,116 @@ def create_app(
         if not ok:
             raise HTTPException(status_code=404, detail="Key not found")
         return {"key_id": key_id, "enabled": False}
+
+
+    # --- Environment Profiles / Environment Contract ---
+
+    @app.post("/v1/profiles", status_code=201)
+    def save_environment_profile(
+        profile: EnvironmentProfile, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        saved = app.state.router.profiles.save_profile(principal.tenant_id, profile)
+        return saved.model_dump(mode="json")
+
+    @app.get("/v1/profiles")
+    def list_environment_profiles(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        items = app.state.router.profiles.list_profiles(principal.tenant_id)
+        return {"profiles": [p.model_dump(mode="json") for p in items]}
+
+    @app.get("/v1/profiles/{profile_id}")
+    def get_environment_profile(
+        profile_id: str, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        prof = app.state.router.profiles.get_profile(principal.tenant_id, profile_id)
+        if not prof:
+            raise HTTPException(status_code=404, detail="Environment profile not found")
+        return prof.model_dump(mode="json")
+
+    @app.delete("/v1/profiles/{profile_id}")
+    def delete_environment_profile(
+        profile_id: str, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        ok = app.state.router.profiles.delete_profile(principal.tenant_id, profile_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Environment profile not found")
+        return {"profile_id": profile_id, "deleted": True}
+
+    @app.post("/v1/profiles/{profile_id}/compile")
+    def compile_environment_profile(
+        profile_id: str,
+        payload: Optional[ProfileCompilePayload] = None,
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> Dict[str, Any]:
+        prof = app.state.router.profiles.get_profile(principal.tenant_id, profile_id)
+        if not prof:
+            raise HTTPException(status_code=404, detail="Environment profile not found")
+        provider_ids = payload.provider_ids if payload else None
+        try:
+            compiled = app.state.router.profiles.compile_all(
+                prof, tenant_id=principal.tenant_id, provider_ids=provider_ids
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown provider: {exc}") from exc
+        return {
+            "profile_id": prof.profile_id,
+            "version": prof.version,
+            "providers": [c.model_dump(mode="json") for c in compiled],
+        }
+
+    @app.post("/v1/profiles/{profile_id}/spawn")
+    def spawn_from_environment_profile(
+        profile_id: str,
+        payload: Optional[ProfileSpawnPayload] = None,
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> Dict[str, Any]:
+        prof = app.state.router.profiles.get_profile(principal.tenant_id, profile_id)
+        if not prof:
+            raise HTTPException(status_code=404, detail="Environment profile not found")
+        overrides = payload.overrides if payload else None
+        req = app.state.router.profiles.to_sandbox_request(prof, overrides=overrides)
+        try:
+            sbx = app.state.router.spawn(_caller_sandbox_request(req, principal.tenant_id), tenant_id=principal.tenant_id)
+            return sbx.record.model_dump(mode="json")
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
+        except NoEligibleProviderError as exc:
+            raise HTTPException(status_code=503, detail=redact_text(str(exc), max_len=300)) from exc
+
+    # --- Tenant BYOK Provider Credentials ---
+
+    @app.post("/v1/byok/credentials", status_code=201)
+    def save_byok_credential(
+        payload: BYOKCredentialPayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        try:
+            app.state.router.registry.get_spec(payload.provider_id.strip().lower())
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown provider: {payload.provider_id}") from exc
+        try:
+            return app.state.router.vault.put_provider_credential(
+                tenant_id=principal.tenant_id,
+                provider_id=payload.provider_id,
+                api_key=payload.api_key,
+                api_secret=payload.api_secret,
+                created_by=principal.key_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/v1/byok/credentials")
+    def list_byok_credentials(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
+        return {"credentials": app.state.router.vault.list_provider_credentials(principal.tenant_id)}
+
+    @app.delete("/v1/byok/credentials/{provider_id}")
+    def revoke_byok_credential(
+        provider_id: str, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        ok = app.state.router.vault.revoke_provider_credential(principal.tenant_id, provider_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="BYOK credential not found")
+        return {"provider_id": provider_id.strip().lower(), "revoked": True}
 
     return app
 

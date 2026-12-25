@@ -284,6 +284,8 @@ class WorkloadAwareRouter:
             reqs.append("startup<=%.0fms" % request.max_startup_latency_ms)
         if request.min_reliability is not None:
             reqs.append("reliability>=%.4f" % request.min_reliability)
+        if request.required_regions is not None:
+            reqs.append("region in %s" % request.required_regions)
         base = (
             "Selected '%s' by %s: %d provider(s) passed all hard filters (%s); "
             "lowest total cost $%.6f for %.0fs (%s), startup=%.0fms, reliability=%.4f (%s)"
@@ -472,9 +474,13 @@ class WorkloadAwareRouter:
                 % (float(request.expected_duration_sec), float(request.timeout_sec))
             )
 
-        # OS / resources
+        # OS / region / resources
         if spec.os.lower() != request.os.lower():
             reasons.append(f"os_mismatch({spec.os}!={request.os})")
+        if request.required_regions is not None:
+            allowed_regions = {r.strip().lower() for r in request.required_regions if str(r).strip()}
+            if spec.region.strip().lower() not in allowed_regions:
+                reasons.append(f"region_mismatch({spec.region} not in {request.required_regions})")
         if request.vcpu > spec.hardware.max_vcpu:
             reasons.append(f"vcpu_exceeds_max({request.vcpu}>{spec.hardware.max_vcpu})")
         if request.ram_gb > spec.hardware.max_ram_gb:

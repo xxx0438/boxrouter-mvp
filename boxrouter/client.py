@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from boxrouter.adapters import AdapterError, ProviderAdapter, create_adapter
-from boxrouter.adapters.cloud import BaseCloudAdapter
+from contextlib import contextmanager
+from typing import Iterator
+from boxrouter.adapters.cloud import BaseCloudAdapter, bind_byok_credentials
 from boxrouter.adapters.local import LocalProcessAdapter
 from boxrouter.async_engine import AsyncConcurrencyEngine
 from boxrouter.batch_optimizer import BatchCostOptimizer
@@ -44,6 +46,7 @@ from boxrouter.scheduler import DurableScheduler
 from boxrouter.sessions import SessionManager
 from boxrouter.vault import SecretVault
 from boxrouter.policy import PolicyEngine, PolicyViolationError
+from boxrouter.profiles import EnvironmentProfileManager
 from boxrouter.finops import BudgetExceededError, FinOpsEngine, OverBudgetAction
 from boxrouter.security import redact_text
 
@@ -168,6 +171,7 @@ class BoxRouter:
                 pass
             self.vault = SecretVault(self)
             self.policy = PolicyEngine(self)
+            self.profiles = EnvironmentProfileManager(self)
             self.concurrency_engine = AsyncConcurrencyEngine(self, max_global_concurrency=num_workers)
 
             self.reaper = TTLReaper(
@@ -356,6 +360,19 @@ class BoxRouter:
         if tenant_id is None:
             snap["providers"] = self.registry.snapshot_status()
         return snap
+
+    @contextmanager
+    def _provider_credentials_context(self, tenant_id: str, provider_id: str) -> Iterator[List[str]]:
+        """Bind tenant BYOK provider credentials (if configured) for a single adapter call."""
+        creds = self.vault.resolve_provider_credentials(tenant_id, provider_id)
+        if not creds:
+            yield []
+            return
+        secrets_list = [v for v in (creds.get("api_key"), creds.get("api_secret")) if v]
+        with bind_byok_credentials(
+            provider_id, creds["api_key"], creds.get("api_secret")
+        ):
+            yield secrets_list
 
     def _release_attempt_reservation(self, budget_res_id: Optional[str], task_res_id: Optional[str]) -> None:
         """Release the budget reservation taken for one spawn attempt.
@@ -622,8 +639,11 @@ class BoxRouter:
                 spawn_marker = self._prepare_spawn_marker(
                     pid, adapter, planned_for_marker, resume=(resume_planned is not None)
                 )
-                with bind_spawn_marker(spawn_marker):
-                    native_id = adapter.spawn(spawn_req)
+                with self._provider_credentials_context(tenant_id, pid) as byok_secrets:
+                    if byok_secrets:
+                        raw_secrets = list(raw_secrets) + byok_secrets
+                    with bind_spawn_marker(spawn_marker):
+                        native_id = adapter.spawn(spawn_req)
                 cold_start_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 self.registry.record_success(pid, cold_start_ms=cold_start_ms)
                 tt_label = req.task_type.value if req.task_type else req.workload.value
@@ -1108,7 +1128,10 @@ class BoxRouter:
         raw_secrets, redaction_unavailable = self._get_sandbox_redaction_state(sandbox_id)
         adapter = self._adapters[rec.provider_id]
         try:
-            result = adapter.exec(rec.provider_sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
+            with self._provider_credentials_context(rec.tenant_id, rec.provider_id) as byok_secrets:
+                if byok_secrets:
+                    raw_secrets = list(raw_secrets) + byok_secrets
+                result = adapter.exec(rec.provider_sandbox_id, command, timeout_sec=timeout_sec, env_vars=env_vars)
         except Exception as exc:
             if redaction_unavailable:
                 safe_err = "[REDACTED_ERROR: vault redaction key unavailable after master key rotation]"
@@ -1175,7 +1198,8 @@ class BoxRouter:
     def upload_file(self, sandbox_id: str, remote_path: str, content: bytes) -> None:
         rec = self._require_record(sandbox_id)
         self._enforce_sandbox_egress(rec)
-        self._adapters[rec.provider_id].upload_file(rec.provider_sandbox_id, remote_path, content)
+        with self._provider_credentials_context(rec.tenant_id, rec.provider_id):
+            self._adapters[rec.provider_id].upload_file(rec.provider_sandbox_id, remote_path, content)
         self.store.log_event(
             action="upload_file",
             tenant_id=rec.tenant_id,
@@ -1187,7 +1211,8 @@ class BoxRouter:
     def download_file(self, sandbox_id: str, remote_path: str) -> bytes:
         rec = self._require_record(sandbox_id)
         self._enforce_sandbox_egress(rec)
-        data = self._adapters[rec.provider_id].download_file(rec.provider_sandbox_id, remote_path)
+        with self._provider_credentials_context(rec.tenant_id, rec.provider_id):
+            data = self._adapters[rec.provider_id].download_file(rec.provider_sandbox_id, remote_path)
         self.store.log_event(
             action="download_file",
             tenant_id=rec.tenant_id,
@@ -1199,7 +1224,8 @@ class BoxRouter:
 
     def pause(self, sandbox_id: str) -> SandboxRecord:
         rec = self._require_record(sandbox_id)
-        self._adapters[rec.provider_id].pause(rec.provider_sandbox_id)
+        with self._provider_credentials_context(rec.tenant_id, rec.provider_id):
+            self._adapters[rec.provider_id].pause(rec.provider_sandbox_id)
         rec.state = SandboxState.PAUSED
         self.store.save_sandbox(rec)
         self.store.log_event(action="pause", tenant_id=rec.tenant_id, sandbox_id=sandbox_id, provider_id=rec.provider_id)
@@ -1207,7 +1233,9 @@ class BoxRouter:
 
     def resume(self, sandbox_id: str) -> SandboxRecord:
         rec = self._require_record(sandbox_id)
-        self._adapters[rec.provider_id].resume(rec.provider_sandbox_id)
+        self._enforce_sandbox_egress(rec)
+        with self._provider_credentials_context(rec.tenant_id, rec.provider_id):
+            self._adapters[rec.provider_id].resume(rec.provider_sandbox_id)
         rec.state = SandboxState.RUNNING
         self.store.save_sandbox(rec)
         self.store.log_event(action="resume", tenant_id=rec.tenant_id, sandbox_id=sandbox_id, provider_id=rec.provider_id)
@@ -1215,7 +1243,8 @@ class BoxRouter:
 
     def snapshot(self, sandbox_id: str, name: Optional[str] = None) -> str:
         rec = self._require_record(sandbox_id)
-        snap_id = self._adapters[rec.provider_id].snapshot(rec.provider_sandbox_id, name=name)
+        with self._provider_credentials_context(rec.tenant_id, rec.provider_id):
+            snap_id = self._adapters[rec.provider_id].snapshot(rec.provider_sandbox_id, name=name)
         self.store.log_event(
             action="snapshot",
             tenant_id=rec.tenant_id,
@@ -1364,7 +1393,8 @@ class BoxRouter:
             if rec.state == SandboxState.TERMINATED:
                 return rec
             try:
-                self._adapters[rec.provider_id].terminate(rec.provider_sandbox_id)
+                with self._provider_credentials_context(rec.tenant_id, rec.provider_id):
+                    self._adapters[rec.provider_id].terminate(rec.provider_sandbox_id)
             finally:
                 now = datetime.now(timezone.utc)
                 elapsed_sec = max(0.01, (now - rec.created_at).total_seconds())

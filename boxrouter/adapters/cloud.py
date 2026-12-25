@@ -1,16 +1,42 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import importlib
 import os
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 import httpx
 
 from boxrouter.adapters.base import AdapterError, ProviderAdapter
 from boxrouter.adapters.local import LocalProcessAdapter
 from boxrouter.models import ExecResult, IsolationLevel, ProviderSpec, SandboxRequest
+
+
+# Per-request tenant BYOK credentials bound via contextvars so keys never leak
+# across tenants or mutate process-global os.environ.
+_BYOK_CREDENTIALS: ContextVar[Optional[Dict[str, Dict[str, str]]]] = ContextVar(
+    "boxrouter_byok_credentials", default=None
+)
+
+
+@contextmanager
+def bind_byok_credentials(
+    provider_id: str, api_key: str, api_secret: Optional[str] = None
+) -> Iterator[None]:
+    """Temporarily bind a tenant's BYOK credential for a single provider call."""
+    current = dict(_BYOK_CREDENTIALS.get() or {})
+    entry: Dict[str, str] = {"api_key": api_key}
+    if api_secret:
+        entry["api_secret"] = api_secret
+    current[provider_id] = entry
+    token = _BYOK_CREDENTIALS.set(current)
+    try:
+        yield
+    finally:
+        _BYOK_CREDENTIALS.reset(token)
 
 
 class BaseCloudAdapter(ProviderAdapter):
@@ -35,7 +61,19 @@ class BaseCloudAdapter(ProviderAdapter):
 
     @property
     def api_key(self) -> str:
+        byok = _BYOK_CREDENTIALS.get()
+        if byok and self.spec.id in byok and byok[self.spec.id].get("api_key"):
+            return byok[self.spec.id]["api_key"]
         return os.environ.get(self.spec.api_key_env or "", "")
+
+    @property
+    def api_secret(self) -> str:
+        byok = _BYOK_CREDENTIALS.get()
+        if byok and self.spec.id in byok and byok[self.spec.id].get("api_secret"):
+            return byok[self.spec.id]["api_secret"]
+        if self.spec.id == "modal":
+            return os.environ.get("MODAL_TOKEN_SECRET", "")
+        return ""
 
     @property
     def is_simulated_runtime(self) -> bool:

@@ -319,3 +319,159 @@ class SecretVault:
                 "DELETE FROM sandbox_secret_redactions WHERE sandbox_id = ?",
                 (sandbox_id,),
             )
+
+    # --- Tenant BYOK Provider Credentials ---
+
+    _BYOK_PROJECT = "__byok__"
+    _BYOK_WORKSPACE = "__byok__"
+
+    @staticmethod
+    def _byok_key_name(provider_id: str, field: str = "api_key") -> str:
+        pid = provider_id.strip().lower()
+        if not pid:
+            raise ValueError("provider_id must be non-empty")
+        return f"byok:{pid}:{field}"
+
+    def put_provider_credential(
+        self,
+        tenant_id: str,
+        provider_id: str,
+        api_key: str,
+        api_secret: Optional[str] = None,
+        ttl_sec: Optional[int] = None,
+        created_by: str = "system",
+    ) -> Dict[str, Any]:
+        """Store or rotate a tenant's encrypted BYOK credential for a cloud provider."""
+        if not api_key or not api_key.strip():
+            raise ValueError("api_key must be non-empty")
+        pid = provider_id.strip().lower()
+        key_meta = self.put_secret(
+            tenant_id=tenant_id,
+            name=self._byok_key_name(pid, "api_key"),
+            value=api_key,
+            project_id=self._BYOK_PROJECT,
+            workspace_id=self._BYOK_WORKSPACE,
+            ttl_sec=ttl_sec,
+        )
+        secret_meta = None
+        if api_secret:
+            secret_meta = self.put_secret(
+                tenant_id=tenant_id,
+                name=self._byok_key_name(pid, "api_secret"),
+                value=api_secret,
+                project_id=self._BYOK_PROJECT,
+                workspace_id=self._BYOK_WORKSPACE,
+                ttl_sec=ttl_sec,
+            )
+        self._router.store.log_event(
+            action="byok_credential_saved",
+            tenant_id=tenant_id,
+            provider_id=pid,
+            details={
+                "secret_id": key_meta.secret_id,
+                "version": key_meta.version,
+                "has_api_secret": bool(secret_meta),
+            },
+        )
+        return {
+            "provider_id": pid,
+            "tenant_id": tenant_id,
+            "secret_id": key_meta.secret_id,
+            "version": key_meta.version,
+            "has_api_secret": bool(secret_meta),
+            "active": True,
+            "expires_at": key_meta.expires_at.isoformat() if key_meta.expires_at else None,
+        }
+
+    def resolve_provider_credentials(
+        self, tenant_id: str, provider_id: str
+    ) -> Optional[Dict[str, str]]:
+        """Decrypt and return active BYOK credentials for (tenant_id, provider_id), or None."""
+        pid = provider_id.strip().lower()
+        key_name = self._byok_key_name(pid, "api_key")
+        sec_name = self._byok_key_name(pid, "api_secret")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._router.store._lock:
+            rows = self._router.store._conn.execute(
+                """
+                SELECT secret_id, name, version, ciphertext_b64, expires_at
+                FROM secrets
+                WHERE tenant_id = ? AND project_id = ? AND workspace_id = ?
+                  AND revoked = 0 AND name IN (?, ?)
+                ORDER BY version DESC
+                """,
+                (tenant_id, self._BYOK_PROJECT, self._BYOK_WORKSPACE, key_name, sec_name),
+            ).fetchall()
+        out: Dict[str, str] = {}
+        for row in rows:
+            if row["expires_at"] and row["expires_at"] <= now_iso:
+                continue
+            field = "api_key" if row["name"] == key_name else "api_secret"
+            if field in out:
+                continue
+            try:
+                out[field] = self._decrypt(row["ciphertext_b64"])
+            except ValueError:
+                continue
+        if "api_key" not in out:
+            return None
+        return out
+
+    def list_provider_credentials(self, tenant_id: str) -> List[Dict[str, Any]]:
+        """Return metadata (never plaintext) for all BYOK provider credentials of a tenant."""
+        with self._router.store._lock:
+            rows = self._router.store._conn.execute(
+                """
+                SELECT secret_id, name, version, created_at, expires_at, revoked
+                FROM secrets
+                WHERE tenant_id = ? AND project_id = ? AND workspace_id = ?
+                  AND name LIKE 'byok:%:api_key'
+                ORDER BY name ASC, version DESC
+                """,
+                (tenant_id, self._BYOK_PROJECT, self._BYOK_WORKSPACE),
+            ).fetchall()
+        seen: set = set()
+        items: List[Dict[str, Any]] = []
+        for r in rows:
+            parts = str(r["name"]).split(":")
+            if len(parts) != 3:
+                continue
+            pid = parts[1]
+            if pid in seen:
+                continue
+            seen.add(pid)
+            items.append(
+                {
+                    "provider_id": pid,
+                    "secret_id": r["secret_id"],
+                    "version": int(r["version"]),
+                    "active": not bool(r["revoked"]),
+                    "created_at": r["created_at"],
+                    "expires_at": r["expires_at"],
+                }
+            )
+        return items
+
+    def revoke_provider_credential(self, tenant_id: str, provider_id: str) -> bool:
+        """Revoke all active BYOK credentials for (tenant_id, provider_id)."""
+        pid = provider_id.strip().lower()
+        key_name = self._byok_key_name(pid, "api_key")
+        sec_name = self._byok_key_name(pid, "api_secret")
+        with self._router.store._lock:
+            cur = self._router.store._conn.execute(
+                """
+                UPDATE secrets SET revoked = 1
+                WHERE tenant_id = ? AND project_id = ? AND workspace_id = ?
+                  AND revoked = 0 AND name IN (?, ?)
+                """,
+                (tenant_id, self._BYOK_PROJECT, self._BYOK_WORKSPACE, key_name, sec_name),
+            )
+        if cur.rowcount > 0:
+            self._router.store.log_event(
+                action="byok_credential_revoked",
+                tenant_id=tenant_id,
+                provider_id=pid,
+                details={"revoked_entries": cur.rowcount},
+            )
+            return True
+        return False

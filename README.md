@@ -1,5 +1,7 @@
 # BoxRouter v0.8 — Security & Runtime Governance
 
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/xxx0438/boxrouter-mvp)
+
 BoxRouter includes runtime security governance on single-node SQLite: an encrypted **Secret Vault** that redacts exact injected secret values from command output and audit logs, an **advisory Network Egress & SSRF Policy** evaluator (does not intercept live traffic), a persistent **Policy Engine** enforced before execution with Dry-Run/Explain parity, image-digest pinning, and SQLite append-only trigger-protected audit export.
 
 ## What's New in v0.8
@@ -15,6 +17,37 @@ BoxRouter includes runtime security governance on single-node SQLite: an encrypt
   - Persists tenant rules in SQLite and enforces resource ceilings, `@sha256:` image-digest pinning, isolation floors, untrusted-code rules, and denied providers before real execution (sandboxes, jobs, batch execute, sessions, and MCP `run_in_sandbox`).
   - SQLite `BEFORE UPDATE` / `BEFORE DELETE` / `BEFORE INSERT` triggers guard `audit_events` against in-database modification, deletion, or replacement, and `boxrouter doctor` checks that required triggers exist (and persists any offline trigger-deletion detection in `audit_integrity_incidents` across subsequent opens/restarts until explicitly acknowledged). **Honest limit**: neither SQLite triggers nor persisted incident rows are tamper-proof against a local filesystem owner who can edit the `.db` file directly offline.
   - Exact injected secret values are redacted from `exec` stdout/stderr, `exec`/`spawn` failure errors (including `provider_health.last_error` and HTTP error responses), and audit logs. For cross-process / post-restart `exec` redaction, redaction material is persisted in SQLite encrypted with `BOXROUTER_VAULT_MASTER_KEY` (never plaintext) and deleted on sandbox termination. **Honest limit**: if `BOXROUTER_VAULT_MASTER_KEY` is rotated or lost while a secret-bearing sandbox is still active, cross-process `exec` cannot decrypt the older redaction blob and therefore **fails closed** by replacing stdout/stderr/error text with a redaction-unavailable marker and logging `redaction_key_unavailable` (sandboxes without secrets continue unaffected).
+
+## Docker images
+
+- `Dockerfile` (default): REST API (`boxrouter serve`) or worker, selected by `BOXROUTER_ROLE`.
+
+  ```bash
+  docker build -t boxrouter .
+  docker run --rm -p 8080:8080 boxrouter
+  ```
+
+- `Dockerfile.mcp`: stdio MCP server (`boxrouter mcp`) for MCP clients and directory
+  introspection. It speaks newline-delimited JSON-RPC 2.0 on stdin/stdout, so run it
+  with stdin attached (`-i`). The default REST image is not affected.
+
+  ```bash
+  docker build -f Dockerfile.mcp -t boxrouter-mcp .
+  docker run -i --rm boxrouter-mcp
+  ```
+
+  MCP client configuration example:
+
+  ```json
+  {
+    "mcpServers": {
+      "boxrouter": {
+        "command": "docker",
+        "args": ["run", "-i", "--rm", "boxrouter-mcp"]
+      }
+    }
+  }
+  ```
 
 ## Quickstart
 

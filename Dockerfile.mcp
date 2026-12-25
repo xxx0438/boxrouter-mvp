@@ -1,0 +1,28 @@
+# BoxRouter MCP image — stdio JSON-RPC MCP server (`boxrouter mcp`)
+#
+# Build:  docker build -f Dockerfile.mcp -t boxrouter-mcp .
+# Run:    docker run -i --rm boxrouter-mcp
+#
+# The container speaks newline-delimited JSON-RPC 2.0 on stdin/stdout, so it must
+# be started with stdin attached (`-i`). Logs go to stderr.
+# The default `Dockerfile` is unchanged and still starts the REST API
+# (`boxrouter serve`) or the worker, selected by BOXROUTER_ROLE.
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    BOXROUTER_DB_PATH=/data/boxrouter_control_plane.db
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY config ./config
+COPY boxrouter ./boxrouter
+
+RUN pip install --no-cache-dir . && \
+    useradd -r -u 10001 -m boxrouter && \
+    mkdir -p /data && chown -R boxrouter:boxrouter /data /app
+
+USER boxrouter
+
+ENTRYPOINT ["boxrouter", "mcp"]

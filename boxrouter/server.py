@@ -50,6 +50,15 @@ class ProfileCompilePayload(BaseModel):
     provider_ids: Optional[list[str]] = None
 
 
+class ShadowRoutePayload(BaseModel):
+    request: SandboxRequest
+    actual_provider_id: str
+
+
+class ProfileConformancePayload(BaseModel):
+    provider_id: str
+
+
 class ProfileSpawnPayload(BaseModel):
     overrides: Optional[Dict[str, Any]] = None
 
@@ -411,6 +420,21 @@ def create_app(
         # Same tenant security policy as spawn (egress hard reject for untrusted).
         req = _caller_sandbox_request(req, principal.tenant_id)
         return app.state.router.explain_route(req, tenant_id=principal.tenant_id).model_dump(mode="json")
+
+    @app.post("/v1/route/shadow")
+    def shadow_route(
+        payload: ShadowRoutePayload, principal: AuthPrincipal = Depends(require_principal)
+    ) -> Dict[str, Any]:
+        # Same caller trust rule as dry-run: restricted egress treats the caller as untrusted.
+        req = _caller_sandbox_request(payload.request, principal.tenant_id)
+        try:
+            return app.state.router.shadow_route(
+                req, payload.actual_provider_id, tenant_id=principal.tenant_id
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_text(str(exc), max_len=300)) from exc
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=redact_text(str(exc), max_len=300)) from exc
 
     @app.post("/v1/batch/plan")
     def plan_batch(
@@ -1134,6 +1158,26 @@ def create_app(
             raise HTTPException(status_code=402, detail=redact_text(str(exc), max_len=300)) from exc
         except NoEligibleProviderError as exc:
             raise HTTPException(status_code=503, detail=redact_text(str(exc), max_len=300)) from exc
+
+    @app.post("/v1/profiles/{profile_id}/conformance")
+    def conformance_environment_profile(
+        profile_id: str,
+        payload: ProfileConformancePayload,
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> Dict[str, Any]:
+        prof = app.state.router.profiles.get_profile(principal.tenant_id, profile_id)
+        if not prof:
+            raise HTTPException(status_code=404, detail="Environment profile not found")
+        # REST callers cannot prove a workload is trusted. Under restricted egress,
+        # conformance must not spawn the profile as trusted code.
+        if app.state.router.caller_egress_restricted(principal.tenant_id) and not prof.untrusted_code:
+            prof = prof.model_copy(update={"untrusted_code": True})
+        try:
+            return app.state.router.profiles.check_conformance(
+                prof, payload.provider_id, tenant_id=principal.tenant_id
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown provider: {exc}") from exc
 
     # --- Tenant BYOK Provider Credentials ---
 

@@ -220,6 +220,68 @@ class BoxRouter:
             effective.min_isolation = pol.enforced_min_isolation
         return self.router.route(effective)
 
+    def shadow_route(
+        self,
+        request: SandboxRequest,
+        actual_provider_id: str,
+        tenant_id: str = "default",
+    ) -> Dict[str, Any]:
+        """Compare the router recommendation with the provider actually used.
+
+        Shadow routing does not provision a sandbox and does not change the
+        provider that already ran. Costs are estimates from declared billing
+        bases, not measured cloud invoices.
+        """
+        actual = (actual_provider_id or "").strip()
+        if not actual:
+            raise ValueError("actual_provider_id is required")
+        try:
+            self.registry.get_spec(actual)
+        except Exception as exc:
+            raise ValueError("unknown actual_provider_id: %s" % actual) from exc
+        decision = self.explain_route(request, tenant_id=tenant_id)
+        by_id = {c.provider_id: c for c in decision.candidates}
+        actual_cand = by_id.get(actual)
+        recommended = decision.selected_provider
+        rec_cand = by_id.get(recommended) if recommended else None
+        actual_cost = None if actual_cand is None else actual_cand.total_cost_usd
+        rec_cost = None if rec_cand is None else rec_cand.total_cost_usd
+        delta = None
+        if actual_cost is not None and rec_cost is not None:
+            delta = round(float(actual_cost) - float(rec_cost), 8)
+        actual_eligible = bool(actual_cand and actual_cand.passed_hard_filters)
+        result = {
+            "mode": "shadow",
+            "executed": False,
+            "measured": False,
+            "cost_evidence": "estimated_declared",
+            "actual_provider_id": actual,
+            "recommended_provider_id": recommended,
+            "recommendation_matches_actual": recommended == actual,
+            "actual_provider_eligible": actual_eligible,
+            "actual_provider_exclusion": None if actual_eligible or actual_cand is None else list(actual_cand.rejection_reasons),
+            "estimated_cost_actual_usd": actual_cost,
+            "estimated_cost_recommended_usd": rec_cost,
+            "estimated_delta_usd": delta,
+            "selection_rule": decision.selection_rule,
+            "decision": decision.model_dump(mode="json"),
+        }
+        self.store.log_event(
+            action="shadow_route",
+            tenant_id=tenant_id,
+            provider_id=recommended,
+            status="ok",
+            details={
+                "actual_provider_id": actual,
+                "recommended_provider_id": recommended,
+                "executed": False,
+                "measured": False,
+                "cost_evidence": "estimated_declared",
+                "estimated_delta_usd": delta,
+            },
+        )
+        return result
+
     def caller_egress_restricted(self, tenant_id: str) -> bool:
         """True when the tenant's egress policy is restricted (deny_all / allowlist).
 
@@ -625,12 +687,20 @@ class BoxRouter:
             planned_for_marker = None
             try:
                 spawn_req = req
+                from boxrouter.profiles import apply_selected_provider_template
+                spawn_req = apply_selected_provider_template(spawn_req, pid, spec.adapter)
+                if spawn_req.image != req.image:
+                    pinned = self.policy.get_tenant_policy(tenant_id).require_pinned_image_digest
+                    if pinned and "@sha256:" not in spawn_req.image:
+                        raise ValueError(
+                            "unpinned_image_digest_rejected(%s)" % spawn_req.image
+                        )
                 if req.secret_refs:
                     resolved_env, raw_secrets = self.vault.resolve_for_execution(
                         tenant_id, req.secret_refs, workspace_id=req.workspace_id
                     )
-                    spawn_req = req.model_copy(deep=True)
-                    spawn_req.env_vars = {**req.env_vars, **resolved_env}
+                    spawn_req = spawn_req.model_copy(deep=True)
+                    spawn_req.env_vars = {**spawn_req.env_vars, **resolved_env}
                 # Pre-allocate the control-plane sandbox id and persist a provider-side marker
                 # BEFORE adapter.spawn for local-directory backed providers (covering ordinary
                 # spawn, warm-pool creation, and session-resume rebuilds).
@@ -679,7 +749,7 @@ class BoxRouter:
                     vcpu=req.vcpu,
                     ram_gb=req.ram_gb,
                     gpu=req.gpu,
-                    image=req.image,
+                    image=spawn_req.image,
                     isolation=spec.effective_isolation(),
                     privacy_zone=req.privacy_zone,
                     timeout_sec=req.timeout_sec,

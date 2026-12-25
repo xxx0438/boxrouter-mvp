@@ -182,9 +182,9 @@ class TestV09FinOpsAndRouting(unittest.TestCase):
             baseline = br.explain_route(req_agent)
             self.assertIsNotNone(baseline.selected_provider)
             self.assertIn("Selected", baseline.explanation)
-            # Updated 2026-12-24: selection is hard filters then lowest total cost.
-            self.assertIn("hard_filters_then_lowest_total_cost", baseline.explanation)
-            self.assertEqual(baseline.selection_rule, "hard_filters_then_lowest_total_cost")
+            # reliability_first reorders only providers that already passed hard filters.
+            self.assertIn("hard_filters_then_highest_reliability", baseline.explanation)
+            self.assertEqual(baseline.selection_rule, "hard_filters_then_highest_reliability")
 
             winner = baseline.selected_provider
             other = "daytona" if winner == "e2b" else "e2b"
@@ -234,7 +234,7 @@ class TestV09FinOpsAndRouting(unittest.TestCase):
             deg_o = next(c for c in degraded.candidates if c.provider_id == other)
             self.assertEqual(deg_w.total_cost_usd, deg_o.total_cost_usd)
             self.assertGreater(deg_w.startup_latency_ms, deg_o.startup_latency_ms)
-            self.assertTrue(any(r.startswith("tie_on_cost_lost_tiebreak") for r in degraded.excluded[winner]))
+            self.assertTrue(any(r.startswith("lower_reliability_or_lost_tiebreak") for r in degraded.excluded[winner]))
             self.assertFalse(any(r.startswith("reliability_below_min") for r in degraded.excluded[winner]))
             w_cand = next(c for c in degraded.candidates if c.provider_id == winner)
             o_cand = next(c for c in degraded.candidates if c.provider_id == other)

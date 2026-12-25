@@ -18,6 +18,68 @@ from boxrouter.registry import ProviderRegistry
 SELECTION_RULE = "hard_filters_then_lowest_total_cost"
 
 
+def _selection_rule_for(strategy: RoutingStrategy) -> str:
+    if strategy == RoutingStrategy.LATENCY_FIRST:
+        return "hard_filters_then_lowest_startup_latency"
+    if strategy == RoutingStrategy.RELIABILITY_FIRST:
+        return "hard_filters_then_highest_reliability"
+    if strategy == RoutingStrategy.LOCAL_FIRST:
+        return "hard_filters_then_self_hosted_then_lowest_total_cost"
+    return SELECTION_RULE
+
+
+def _selection_phrase(strategy: RoutingStrategy) -> str:
+    if strategy == RoutingStrategy.LATENCY_FIRST:
+        return "lowest startup latency among survivors, total cost"
+    if strategy == RoutingStrategy.RELIABILITY_FIRST:
+        return "highest reliability among survivors, total cost"
+    if strategy == RoutingStrategy.LOCAL_FIRST:
+        return "self-hosted preferred among survivors, total cost"
+    return "lowest total cost"
+
+
+def _survivor_sort_key(
+    c: CandidateScore,
+    request: SandboxRequest,
+    specs: Dict[str, ProviderSpec],
+    prefer_self_hosted: bool,
+):
+    cost = round(float(c.total_cost_usd or 0.0), 9)
+    self_hosted_tie = 0 if (prefer_self_hosted and specs[c.provider_id].tier == ProviderTier.SELF_HOSTED) else 1
+    latency = float(c.startup_latency_ms or 0.0)
+    priority = -int(specs[c.provider_id].priority)
+    pid = c.provider_id
+    if request.routing_strategy == RoutingStrategy.LATENCY_FIRST:
+        return (latency, cost, self_hosted_tie, priority, pid)
+    if request.routing_strategy == RoutingStrategy.RELIABILITY_FIRST:
+        return (-float(c.reliability or 0.0), cost, latency, priority, pid)
+    if request.routing_strategy == RoutingStrategy.LOCAL_FIRST:
+        self_hosted_first = 0 if specs[c.provider_id].tier == ProviderTier.SELF_HOSTED else 1
+        return (self_hosted_first, cost, latency, priority, pid)
+    return (cost, self_hosted_tie, latency, priority, pid)
+
+
+_PRICING_RETRIEVED_AT: Optional[str] = None
+
+
+def _pricing_retrieved_at() -> str:
+    global _PRICING_RETRIEVED_AT
+    if _PRICING_RETRIEVED_AT is None:
+        try:
+            import yaml
+            from pathlib import Path
+
+            raw = yaml.safe_load(
+                (Path(__file__).resolve().parent / "provider_capabilities.yaml").read_text(encoding="utf-8")
+            ) or {}
+            _PRICING_RETRIEVED_AT = str(raw.get("retrieved_at") or "unknown")
+        except Exception:
+            _PRICING_RETRIEVED_AT = "unknown"
+    return _PRICING_RETRIEVED_AT
+
+
+
+
 def _tri(value: Any) -> str:
     """Normalize a survival value to yes | no | frozen | unknown."""
     if value is True:
@@ -194,15 +256,13 @@ class WorkloadAwareRouter:
         prefer_self_hosted = bool(request.prefer_self_hosted) or (
             request.routing_strategy == RoutingStrategy.LOCAL_FIRST
         )
-        passing.sort(
-            key=lambda c: (
-                round(float(c.total_cost_usd or 0.0), 9),
-                0 if (prefer_self_hosted and specs[c.provider_id].tier == ProviderTier.SELF_HOSTED) else 1,
-                float(c.startup_latency_ms or 0.0),
-                -int(specs[c.provider_id].priority),
-                c.provider_id,
-            )
-        )
+        # Hard filters have already removed ineligible providers. Strategies only
+        # reorder the survivors. balanced and cost_first keep lowest total cost.
+        # latency_first / reliability_first / local_first rank survivors by the
+        # named preference, then by total cost. They never re-admit a provider
+        # that failed a hard filter.
+        selection_rule = _selection_rule_for(request.routing_strategy)
+        passing.sort(key=lambda c: _survivor_sort_key(c, request, specs, prefer_self_hosted))
         excluded_list = [c for c in candidates if not c.passed_hard_filters]
         ordered = passing + excluded_list
 
@@ -218,7 +278,7 @@ class WorkloadAwareRouter:
                 burst_reason="no_eligible_provider",
                 candidates=ordered,
                 strategy=request.routing_strategy.value,
-                selection_rule=SELECTION_RULE,
+                selection_rule=selection_rule,
                 cost_duration_basis=duration_basis,
                 excluded=excluded,
                 explanation=(
@@ -233,7 +293,23 @@ class WorkloadAwareRouter:
             if i > 0:
                 c_cost = float(c.total_cost_usd or 0.0)
                 w_cost = float(winner.total_cost_usd or 0.0)
-                if c_cost > w_cost:
+                if request.routing_strategy == RoutingStrategy.LATENCY_FIRST:
+                    c.not_selected_reason = "higher_startup_latency_or_lost_tiebreak(startup=%.0fms,selected=%.0fms)" % (
+                        float(c.startup_latency_ms or 0.0),
+                        float(winner.startup_latency_ms or 0.0),
+                    )
+                elif request.routing_strategy == RoutingStrategy.RELIABILITY_FIRST:
+                    c.not_selected_reason = "lower_reliability_or_lost_tiebreak(reliability=%.4f,selected=%.4f)" % (
+                        float(c.reliability or 0.0),
+                        float(winner.reliability or 0.0),
+                    )
+                elif (
+                    request.routing_strategy == RoutingStrategy.LOCAL_FIRST
+                    and specs[winner.provider_id].tier == ProviderTier.SELF_HOSTED
+                    and specs[c.provider_id].tier != ProviderTier.SELF_HOSTED
+                ):
+                    c.not_selected_reason = "local_first_preferred_self_hosted"
+                elif c_cost > w_cost:
                     c.not_selected_reason = "higher_total_cost($%.6f>$%.6f)" % (c_cost, w_cost)
                 else:
                     c.not_selected_reason = "tie_on_cost_lost_tiebreak(self_hosted_preference_startup_latency_or_priority)"
@@ -257,7 +333,7 @@ class WorkloadAwareRouter:
             burst_reason=burst_reason,
             candidates=ordered,
             strategy=request.routing_strategy.value,
-            selection_rule=SELECTION_RULE,
+            selection_rule=selection_rule,
             cost_duration_basis=duration_basis,
             excluded=excluded,
             explanation=self._build_explanation(winner, passing, excluded, request, duration_sec, duration_basis),
@@ -288,12 +364,13 @@ class WorkloadAwareRouter:
             reqs.append("region in %s" % request.required_regions)
         base = (
             "Selected '%s' by %s: %d provider(s) passed all hard filters (%s); "
-            "lowest total cost $%.6f for %.0fs (%s), startup=%.0fms, reliability=%.4f (%s)"
+            "%s $%.6f for %.0fs (%s), startup=%.0fms, reliability=%.4f (%s)"
             % (
                 winner.provider_id,
-                SELECTION_RULE,
+                _selection_rule_for(request.routing_strategy),
                 len(passing),
                 ", ".join(reqs),
+                _selection_phrase(request.routing_strategy),
                 float(winner.total_cost_usd or 0.0),
                 duration_sec,
                 duration_basis,
@@ -312,9 +389,11 @@ class WorkloadAwareRouter:
         evidence = winner.capability_evidence
         if evidence:
             base += "; evidence: " + ", ".join("%s=%s" % (k, v) for k, v in sorted(evidence.items()))
-        if request.routing_strategy.value != "balanced":
+        base += "; pricing_catalog_retrieved_at=%s (declared, not a live price scrape)" % _pricing_retrieved_at()
+        base += "; telemetry_confidence=%.2f" % float(winner.telemetry_confidence or 0.0)
+        if request.routing_strategy.value not in ("balanced", "cost_first"):
             base += (
-                "; routing_strategy=%s is recorded only: latency and reliability act as hard filters, not weights"
+                "; routing_strategy=%s reorders only providers that already passed every hard filter"
                 % request.routing_strategy.value
             )
         return (base + ". " + self._format_excluded(excluded)).strip()

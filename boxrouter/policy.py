@@ -190,6 +190,26 @@ class PolicyViolationError(NoEligibleProviderError):
         self.policy_decision = policy_decision
 
 
+
+_EGRESS_STRICTNESS = {
+    EgressMode.UNRESTRICTED: 0,
+    EgressMode.ALLOWLIST: 1,
+    EgressMode.DENY_ALL: 2,
+}
+
+
+def _egress_no_weaker_than(base: EgressPolicy, candidate: Optional[EgressPolicy]) -> EgressPolicy:
+    """Apply candidate egress only when it is at least as strict as base.
+
+    A profile or override must not relax a tenant deny_all or allowlist policy.
+    """
+    if candidate is None:
+        return base
+    if _EGRESS_STRICTNESS.get(candidate.mode, 2) >= _EGRESS_STRICTNESS.get(base.mode, 2):
+        return candidate
+    return base
+
+
 class PolicyEngine:
     """
     Unified Versioned Security & Governance Policy Engine.
@@ -262,7 +282,15 @@ class PolicyEngine:
         if rule.require_pinned_image_digest and "@sha256:" not in request.image:
             denials.append(f"unpinned_image_digest_rejected({request.image})")
 
-        eff_egress = egress_override or rule.default_egress
+        eff_egress = _egress_no_weaker_than(rule.default_egress, egress_override)
+        meta_mode = (request.metadata or {}).get("profile_egress_mode")
+        if meta_mode:
+            try:
+                profile_egress = EgressPolicy(mode=EgressMode(str(meta_mode)))
+            except Exception:
+                profile_egress = None
+            if profile_egress is not None:
+                eff_egress = _egress_no_weaker_than(eff_egress, profile_egress)
         # Untrusted code raises the isolation floor to at least gVisor here; task-type
         # profiles (e.g. untrusted_code_eval → microVM) raise further via apply_task_type_security.
         # Restricted egress (deny_all / allowlist) is a hard reject when the provider cannot

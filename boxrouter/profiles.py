@@ -168,10 +168,18 @@ class EnvironmentProfileManager:
             "tools": list(profile.tools),
         }
         if profile.provider_templates:
-            for pid, tmpl in profile.provider_templates.items():
-                if isinstance(tmpl, dict):
-                    for k, v in tmpl.items():
-                        meta.setdefault(k, v)
+            # Keep templates namespaced by provider. Flattening them let one
+            # provider's image overwrite another's, and spawn never applied the
+            # compiled image. The selected provider's template is applied at spawn.
+            meta["profile_provider_templates"] = {
+                str(pid): dict(tmpl) for pid, tmpl in profile.provider_templates.items() if isinstance(tmpl, dict)
+            }
+            # Backward-compatible E2B template key only when that provider declared it.
+            e2b_tmpl = meta["profile_provider_templates"].get("e2b") or {}
+            if isinstance(e2b_tmpl, dict) and isinstance(e2b_tmpl.get("e2b_template"), str):
+                meta["e2b_template"] = e2b_tmpl["e2b_template"]
+        if profile.egress_mode is not None:
+            meta["profile_egress_mode"] = profile.egress_mode.value
         payload: Dict[str, Any] = {
             "os": profile.os,
             "image": profile.base_image,
@@ -251,7 +259,8 @@ class EnvironmentProfileManager:
         """Compile profile against one provider, checking both router hard filters and tenant/egress policy."""
         spec = self._router.registry.get_spec(provider_id)
         req = self.to_sandbox_request(profile)
-        egress_override = EgressPolicy(mode=profile.egress_mode) if profile.egress_mode is not None else None
+        # Profile egress is carried on the request and may only tighten tenant egress.
+        egress_override = None
 
         # Check tenant policy & deny-all egress first
         pol_decision = self._router.policy.evaluate(
@@ -387,3 +396,30 @@ class EnvironmentProfileManager:
                     sbx.terminate(reason="conformance_check_done")
                 except Exception:
                     pass
+
+def apply_selected_provider_template(request: SandboxRequest, provider_id: str, adapter: str) -> SandboxRequest:
+    """Apply only the selected provider's environment-contract template.
+
+    Does not copy another provider's image or template onto this provider.
+    """
+    templates = (request.metadata or {}).get("profile_provider_templates")
+    if not isinstance(templates, dict):
+        return request
+    tmpl = templates.get(provider_id)
+    if not isinstance(tmpl, dict):
+        tmpl = templates.get(adapter)
+    if not isinstance(tmpl, dict):
+        return request
+    out = request.model_copy(deep=True)
+    image = tmpl.get("image") or tmpl.get("docker_image")
+    if isinstance(image, str) and image.strip():
+        out.image = image.strip()
+    template = tmpl.get("e2b_template")
+    if adapter == "e2b" and not isinstance(template, str):
+        template = tmpl.get("template")
+    if adapter == "e2b" and isinstance(template, str) and template.strip():
+        meta = dict(out.metadata or {})
+        meta["e2b_template"] = template.strip()
+        out.metadata = meta
+    return out
+

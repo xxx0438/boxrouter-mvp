@@ -97,7 +97,11 @@ BoxRouter's adapter supports.
 - Under restricted egress (`deny_all`, the default, or `allowlist`), REST and MCP
   callers are treated as untrusted code, including batch plans and profile compile.
   No bundled adapter enforces egress, so execution is rejected and plans or compile reports find no eligible provider. For local
-  experiments an operator can set a tenant's egress policy to `unrestricted`.
+  experiments an operator can set a tenant's egress policy to `unrestricted`
+  (`PUT /v1/policy/tenant` with an admin key). `boxrouter mcp` uses the same
+  control-plane database as the API (`BOXROUTER_DB_PATH`, default
+  `boxrouter_control_plane.db`, or `BOXROUTER_DATABASE_URL`), so that policy, budgets
+  and audit records are shared. `BOXROUTER_DB_PATH=:memory:` keeps MCP state in memory.
 - Live cloud execution needs provider credentials and the matching SDK extra. The
   adapters' SDK calls were checked against the signatures of e2b 2.68, daytona-sdk 0.244
   and modal 1.7, but have not been run against live provider accounts.

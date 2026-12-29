@@ -1133,7 +1133,14 @@ def run_stdio_server() -> None:
                 "persisted); refusing to start an unauthenticated MCP server.\n"
             )
             raise SystemExit(2)
-        router = BoxRouter(allow_simulated_cloud=resolve_mcp_simulation(), enable_ttl_reaper=False)
+        # Share the control-plane database with the API so operator-set tenant
+        # policy, budgets, BYOK credentials and audit apply to MCP calls too.
+        # With no stored policy the default stays deny_all.
+        router = BoxRouter(
+            db_path=persisted_key_db_path() or ":memory:",
+            allow_simulated_cloud=resolve_mcp_simulation(),
+            enable_ttl_reaper=False,
+        )
         server = BoxRouterMCPServer(router, api_keys=api_keys, key_manager=key_manager)
         for line in sys.stdin:
             line = line.strip()

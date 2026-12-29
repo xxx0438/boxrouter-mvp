@@ -174,6 +174,36 @@ class TestCallerTrustParity(_Base):
             self.assertNotIn(hidden, text)
 
 
+    def test_stdio_server_uses_shared_control_plane_db(self):
+        import io
+        import tempfile
+        from boxrouter import mcp_server
+
+        def run(db):
+            lines = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "run_in_sandbox", "arguments": {"command": "echo shared", "untrusted_code": False}}}) + "\n"
+            out = io.StringIO()
+            with patch.dict(os.environ, {"BOXROUTER_DB_PATH": db, "BOXROUTER_DATABASE_URL": "", "BOXROUTER_ENV": ""}), \
+                    patch.object(sys, "stdin", io.StringIO(lines)), patch.object(sys, "stdout", out):
+                mcp_server.run_stdio_server()
+            return json.loads(out.getvalue())["result"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "cp.db")
+            self.assertTrue(run(db)["isError"])
+            shared = BoxRouter(db_path=db, enable_ttl_reaper=False)
+            try:
+                _policy(shared, "default", EgressMode.UNRESTRICTED)
+                res = run(db)
+                self.assertFalse(res["isError"], res)
+                self.assertIsNotNone(shared.store.get_sandbox(res["structuredContent"]["sandbox_id"]))
+                _policy(shared, "default", EgressMode.DENY_ALL)
+                self.assertTrue(run(db)["isError"])
+            finally:
+                shared.close()
+        self.assertTrue(run(":memory:")["isError"])
+
+
 class TestProfileAndCLI(_Base):
     def test_profile_constraints_reach_request(self):
         prof = EnvironmentProfile(profile_id="p", name="p", require_memory_snapshot=True, min_reliability=0.9,

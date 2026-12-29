@@ -45,57 +45,57 @@ _ROUTING_STRATEGY_VALUES: List[str] = [e.value for e in RoutingStrategy]
 _BATCH_GROUP_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
-        "group_id": {"type": "string", "description": "Unique identifier for this task group."},
+        "group_id": {"type": "string", "description": "Identifier for this task group, echoed on its shards in the plan. Example: \"ci-tests\"."},
         "task_type": {
             "type": "string",
             "enum": _TASK_TYPE_VALUES,
             "default": "lightweight_script",
-            "description": "Task workload category for right-sizing and security policy.",
+            "description": "Task category used for right-sizing and security policy: lightweight_script, interactive_agent, ci_build_test, heavy_gpu_inference, or untrusted_code_eval (forces untrusted-code policy). Default lightweight_script.",
         },
         "count": {
             "type": "integer",
             "minimum": 1,
             "maximum": 50000,
-            "description": "Number of invocations in this group.",
+            "description": "Number of invocations in this group, 1 to 50000. Required. Example: 1000.",
         },
         "avg_active_sec": {
             "type": "integer",
             "minimum": 1,
             "maximum": 86400,
             "default": 5,
-            "description": "Average active compute seconds per invocation.",
+            "description": "Average active compute time per invocation, in seconds, 1 to 86400. Default 5.",
         },
         "avg_idle_sec": {
             "type": "integer",
             "minimum": 0,
             "maximum": 86400,
             "default": 0,
-            "description": "Average idle seconds per invocation.",
+            "description": "Average idle time per invocation, in seconds, 0 to 86400. Default 0.",
         },
-        "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Optional vCPU override."},
-        "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "description": "Optional RAM (GB) override."},
-        "gpu": {"type": "string", "description": "Optional GPU model requirement."},
+        "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Optional vCPU count for this group, 1 to 64. Omit to let right-sizing choose."},
+        "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "description": "Optional RAM for this group, in GB, 0.5 to 256. Omit to let right-sizing choose."},
+        "gpu": {"type": "string", "description": "Optional GPU model this group needs, used for GPU pricing. Example: \"A100\"."},
         "min_isolation": {
             "type": "string",
             "enum": _ISOLATION_VALUES,
-            "description": "Optional minimum isolation level for this group.",
+            "description": "Optional minimum isolation for this group: process, container, gvisor, or microvm (weakest to strongest). Untrusted code is raised to at least gvisor by policy.",
         },
         "privacy_zone": {
             "type": "string",
             "enum": _PRIVACY_ZONE_VALUES,
             "default": "public_cloud",
-            "description": "Data residency / privacy zone requirement.",
+            "description": "Privacy / network zone this group requires: local_only, private_vpc, or public_cloud. Default public_cloud.",
         },
         "allow_sandbox_reuse": {
             "type": "boolean",
-            "description": "Whether warm sandbox reuse is permitted for this group.",
+            "description": "If true, the plan may pack several calls into one warm sandbox (warm_pool_reuse) when the provider supports it. Omit for the planner default.",
         },
         "calls_per_reused_sandbox": {
             "type": "integer",
             "minimum": 1,
             "maximum": 100,
             "default": 10,
-            "description": "Target calls packed per warm sandbox when reuse is enabled.",
+            "description": "Target number of calls packed into one warm sandbox when reuse is enabled, 1 to 100. Default 10.",
         },
     },
     "required": ["count"],
@@ -106,25 +106,25 @@ _STR_LIST = {"type": "array", "items": {"type": "string", "minLength": 1}}
 # Hard routing constraints shared by explain_route and run_in_sandbox. Each one
 # can only narrow the set of eligible providers; none relaxes tenant policy.
 _CONSTRAINT_NUMBERS: Dict[str, str] = {
-    "max_startup_latency_ms": "Hard limit on startup latency (cold start plus observed queue wait) in ms.",
-    "min_reliability": "Hard minimum reliability between 0 and 1 (observed success rate, or declared SLA when unobserved).",
-    "max_cost_usd": "Hard maximum estimated total cost in USD.",
-    "expected_duration_sec": "Expected runtime in seconds, used for cost estimation and provider duration limits.",
+    "max_startup_latency_ms": "Hard limit on startup latency (cold start plus observed queue wait), in milliseconds, >= 0. Providers above it are excluded. Example: 2000.",
+    "min_reliability": "Hard minimum reliability as a fraction from 0 to 1 (observed success rate, or declared SLA when unobserved). Example: 0.99.",
+    "max_cost_usd": "Hard maximum estimated total cost for this request, in USD, >= 0. Providers estimated above it are excluded. Example: 0.05.",
+    "expected_duration_sec": "Expected runtime in seconds, > 0. Used for cost estimation and to exclude providers whose maximum duration is shorter. Example: 300.",
 }
 _CONSTRAINT_BOOLS: Dict[str, str] = {
-    "require_filesystem_persistence": "Require that the filesystem survives a stop.",
-    "require_memory_preserving_resume": "Require pause/resume that keeps memory and processes, available through BoxRouter.",
-    "require_snapshot_memory": "Require snapshots that capture memory, available through BoxRouter.",
-    "require_measured_capabilities": "Reject providers whose deciding capability facts are only declared, not measured.",
+    "require_filesystem_persistence": "If true, exclude providers whose filesystem does not survive a stop, or whose persistence is unknown. Default false.",
+    "require_memory_preserving_resume": "If true, exclude providers that cannot pause and resume while keeping memory and processes through BoxRouter. Default false.",
+    "require_snapshot_memory": "If true, exclude providers that cannot take snapshots capturing memory through BoxRouter. Default false.",
+    "require_measured_capabilities": "If true, exclude providers whose deciding capability facts are only declared by the vendor, not measured. Default false.",
 }
 _CONSTRAINT_STRS: Dict[str, str] = {
-    "os": "Required operating system (default linux).",
-    "required_failure_recovery": "Required provider-side failure recovery behavior. Providers with unknown behavior are rejected.",
+    "os": "Required operating system, matched against the provider catalog. Default linux. Example: \"linux\".",
+    "required_failure_recovery": "Required provider-side failure recovery behavior, matched against the provider catalog. Providers with unknown behavior are excluded.",
 }
 _CONSTRAINT_LISTS: Dict[str, str] = {
-    "required_regions": "Hard region constraint: only providers in one of these regions are eligible.",
-    "allow_providers": "Only consider these provider IDs (still subject to tenant policy).",
-    "deny_providers": "Exclude these provider IDs.",
+    "required_regions": "Hard region constraint: only providers located in one of these regions stay eligible. Example: [\"us-east\"].",
+    "allow_providers": "Only consider these provider IDs, as returned by list_providers (still subject to tenant policy). Example: [\"docker\"].",
+    "deny_providers": "Exclude these provider IDs, as returned by list_providers.",
 }
 
 
@@ -151,7 +151,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "explain_route",
         "title": "Explain Sandbox Route",
-        "description": "Dry-run BoxRouter workload-aware routing to inspect provider ranking, cost, security rejections, and burst logic.",
+        "description": ("Dry-run routing for one sandbox workload: ranks the configured sandbox providers and returns the provider that would be selected, fallback order, per-candidate scores, estimated costs, and rejection reasons, without creating a sandbox or running anything. Use it to preview or explain a routing decision, compare cost or latency across providers, or see why providers were excluded before calling run_in_sandbox. Do not use it to execute code (use run_in_sandbox), to split many invocations across providers (use plan_batch_optimization), or to list provider inventory without ranking (use list_providers). Read-only and deterministic for unchanged provider state: it starts no sandbox and runs no command. All parameters are optional. Returns selected_provider (null when no provider is eligible), fallback_chain, candidates with scores and rejection_reasons, excluded, and a text explanation. Invalid enum values or out-of-range numbers return an error. Commands are treated as untrusted by default; under restricted tenant egress (deny_all or allowlist) providers that do not declare egress-policy enforcement are rejected. BoxRouter's separate egress check endpoint is advisory and does not block live network traffic."),
         "annotations": {
             "title": "Explain Sandbox Route",
             "readOnlyHint": True,
@@ -166,47 +166,47 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     "type": "string",
                     "enum": _WORKLOAD_VALUES,
                     "default": "interactive_agent",
-                    "description": "Workload profile guiding routing weights.",
+                    "description": "Workload profile that sets routing weights: interactive_agent (latency-sensitive), ci_build, heavy_compute, or cost_optimized. Default interactive_agent.",
                 },
                 "routing_strategy": {
                     "type": "string",
                     "enum": _ROUTING_STRATEGY_VALUES,
                     "default": "balanced",
-                    "description": "Routing optimization strategy.",
+                    "description": "How eligible providers are ranked: balanced, cost_first, latency_first, reliability_first, or local_first. Default balanced.",
                 },
-                "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "default": 2, "description": "Requested vCPUs."},
-                "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "default": 4.0, "description": "Requested RAM in GB."},
-                "gpu": {"type": "string", "description": "Optional GPU model requirement."},
+                "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "default": 2, "description": "Requested vCPUs, 1 to 64. Default 2."},
+                "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "default": 4.0, "description": "Requested RAM in GB, 0.5 to 256. Default 4.0."},
+                "gpu": {"type": "string", "description": "Optional GPU model the workload needs, used for GPU pricing and capability checks. Omit when no GPU is needed. Example: \"A100\"."},
                 "min_isolation": {
                     "type": "string",
                     "enum": _ISOLATION_VALUES,
                     "default": "process",
-                    "description": "Minimum sandbox isolation tier.",
+                    "description": "Minimum isolation tier: process, container, gvisor, or microvm (weakest to strongest). Default process; untrusted code is raised to at least gvisor by policy.",
                 },
                 "privacy_zone": {
                     "type": "string",
                     "enum": _PRIVACY_ZONE_VALUES,
                     "default": "public_cloud",
-                    "description": "Required privacy / network zone.",
+                    "description": "Required privacy / network zone: local_only, private_vpc, or public_cloud. Default public_cloud.",
                 },
                 "required_capabilities": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional provider capability names that must be supported.",
+                    "description": "Provider capabilities that must be supported; providers missing any are excluded. Known names include pause_resume, snapshot, gpu, and batch_jobs. Example: [\"snapshot\"].",
                 },
                 "task_type": {
                     "type": "string",
                     "enum": _TASK_TYPE_VALUES,
-                    "description": "Optional task type (untrusted_code_eval enforces untrusted-code policy).",
+                    "description": "Optional task category: lightweight_script, interactive_agent, ci_build_test, heavy_gpu_inference, or untrusted_code_eval. untrusted_code_eval enforces the untrusted-code policy.",
                 },
                 "untrusted_code": {
                     "type": "boolean",
                     "default": True,
-                    "description": "Whether the workload executes untrusted code (requires non-local isolation and provider-enforced egress under restricted egress policies). Defaults to true, matching run_in_sandbox; under restricted tenant egress (deny_all / allowlist) false is treated as untrusted, so the dry run matches execution.",
+                    "description": "Whether the workload is untrusted code. Default true, matching run_in_sandbox. Untrusted code requires at least gvisor isolation and a non-local, non-simulation provider. Under restricted tenant egress (deny_all or allowlist), false is treated as true so the dry run matches execution.",
                 },
                 "tenant_id": {
                     "type": "string",
-                    "description": "Optional tenant ID (non-admin API keys are restricted to their own tenant).",
+                    "description": "Optional tenant ID whose policy and provider rules apply. Omit to use the tenant of the API key; non-admin API keys can only use their own tenant. Example: \"default\".",
                 },
             },
         },
@@ -281,7 +281,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "plan_batch_optimization",
         "title": "Plan Batch Optimization",
-        "description": "Split a large-volume or mixed-task batch across providers with automatic right-sizing and invocation-mode cost optimization. Pass either 'groups' for mixed-task batches or top-level 'count' and 'task_type' for a single-group batch. Under restricted tenant egress (deny_all / allowlist) the batch is treated as untrusted code.",
+        "description": ('Plan, without running anything, how to split a batch of sandbox invocations across providers: returns shards with the assigned provider, invocation mode, sandbox count, right-sized vCPU/RAM, and estimated cost compared with a single-provider baseline. Use it for large-volume or mixed-task batches when deciding where and how to run them. Do not use it to execute commands (use run_in_sandbox), to rank providers for one workload (use explain_route), or to list providers (use list_providers). Read-only planning: it creates no sandboxes and changes no provider state. Pass groups for mixed-task batches, or top-level count (default 50) and task_type for a single group. Returns shards, unallocated_calls, total_sandboxes_needed, optimized and naive costs, estimated savings, and notes; calls that no eligible provider can take are counted in unallocated_calls. Under restricted tenant egress (deny_all or allowlist) the batch is treated as untrusted code, so only providers that declare egress-policy enforcement are planned.'),
         "annotations": {
             "title": "Plan Batch Optimization",
             "readOnlyHint": True,
@@ -296,64 +296,64 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     "type": "array",
                     "minItems": 1,
                     "items": _BATCH_GROUP_SCHEMA,
-                    "description": "List of task groups for mixed-task batch optimization. When omitted, a single group is constructed from top-level count/task_type fields.",
+                    "description": "Task groups for a mixed-task batch, each with its own count and task_type. When omitted, one group is built from the top-level count, task_type, and related fields.",
                 },
                 "task_type": {
                     "type": "string",
                     "enum": _TASK_TYPE_VALUES,
                     "default": "lightweight_script",
-                    "description": "Task type for single-group shorthand (ignored when 'groups' is provided).",
+                    "description": "Task category for the single-group shorthand, ignored when groups is provided: lightweight_script, interactive_agent, ci_build_test, heavy_gpu_inference, or untrusted_code_eval. Default lightweight_script.",
                 },
                 "count": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 50000,
                     "default": 50,
-                    "description": "Invocation count for single-group shorthand (required when 'groups' is omitted).",
+                    "description": "Number of invocations for the single-group shorthand, 1 to 50000. Default 50. Ignored when groups is provided.",
                 },
                 "avg_active_sec": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 86400,
                     "default": 5,
-                    "description": "Average active seconds per call for single-group shorthand.",
+                    "description": "Average active compute time per call for the single-group shorthand, in seconds, 1 to 86400. Default 5.",
                 },
                 "avg_idle_sec": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 86400,
                     "default": 0,
-                    "description": "Average idle seconds per call for single-group shorthand.",
+                    "description": "Average idle time per call for the single-group shorthand, in seconds, 0 to 86400. Default 0.",
                 },
                 "min_isolation": {
                     "type": "string",
                     "enum": _ISOLATION_VALUES,
-                    "description": "Optional minimum isolation for single-group shorthand.",
+                    "description": "Optional minimum isolation for the single-group shorthand: process, container, gvisor, or microvm.",
                 },
                 "privacy_zone": {
                     "type": "string",
                     "enum": _PRIVACY_ZONE_VALUES,
                     "default": "public_cloud",
-                    "description": "Privacy zone for single-group shorthand.",
+                    "description": "Privacy zone for the single-group shorthand: local_only, private_vpc, or public_cloud. Default public_cloud.",
                 },
                 "prefer_self_hosted": {
                     "type": "boolean",
                     "default": True,
-                    "description": "Prefer self-hosted providers when eligible.",
+                    "description": "If true, prefer eligible self-hosted providers over cloud providers. Default true.",
                 },
                 "use_free_tier_first": {
                     "type": "boolean",
                     "default": True,
-                    "description": "Prioritize eligible free-tier capacity before paid tiers.",
+                    "description": "If true, use eligible free-tier capacity before paid capacity. Default true.",
                 },
                 "max_total_cost_usd": {
                     "type": "number",
                     "minimum": 0,
-                    "description": "Optional maximum total batch cost ceiling in USD.",
+                    "description": "Optional ceiling on total estimated batch cost, in USD, >= 0. Omit for no ceiling. Example: 10.",
                 },
                 "tenant_id": {
                     "type": "string",
-                    "description": "Optional tenant ID (non-admin API keys are restricted to their own tenant).",
+                    "description": "Optional tenant ID whose policy and provider rules apply. Omit to use the tenant of the API key; non-admin API keys can only use their own tenant. Example: \"default\".",
                 },
             },
         },
@@ -414,7 +414,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "list_providers",
         "title": "List Sandbox Providers",
-        "description": "List all sandbox providers in BoxRouter with live concurrency, health, isolation, capabilities, and free-tier status.",
+        "description": ('List the sandbox providers configured in BoxRouter with their current health, active and maximum concurrency, declared and effective isolation, capabilities, simulation flag, credential status, and free-tier credit. Use it to discover provider IDs for allow_providers or deny_providers, check which providers are healthy or have credentials, or compare provider execution differences. Do not use it to choose a provider for a workload: it does not rank or filter by requirements; use explain_route for that, or plan_batch_optimization for batches. Read-only: it starts no sandbox and contacts no provider API. Both parameters are optional. Returns providers (array of provider records) and count. An unknown provider_id returns an error.'),
         "annotations": {
             "title": "List Sandbox Providers",
             "readOnlyHint": True,
@@ -428,9 +428,9 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "include_differences": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Include each provider's sourced execution differences (isolation, persistence, pause/resume and snapshot semantics, failure recovery, billing, limits) and what BoxRouter's adapter supports.",
+                    "description": "If true, add execution_differences to each provider: sourced details on isolation, persistence, pause/resume and snapshot semantics, failure recovery, billing, and limits, plus what BoxRouter's adapter supports. Default false.",
                 },
-                "provider_id": {"type": "string", "description": "Only return this provider."},
+                "provider_id": {"type": "string", "description": "Return only the provider with this ID. Omit to return all providers. An unknown ID is an error. Example: \"docker\"."},
             },
             "additionalProperties": False,
         },
@@ -446,7 +446,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "run_in_sandbox",
         "title": "Run Command in Sandbox",
-        "description": "Spawn an ephemeral sandbox on the optimal provider, upload optional files, run a shell command, optionally read back generated files, and auto-terminate. Commands are treated as untrusted code (fail-closed) unless the tenant egress policy is unrestricted; under restricted egress (deny_all / allowlist) untrusted_code=false from the caller does not make the command trusted, and it is rejected if no provider enforces the egress policy.",
+        "description": ('Create an ephemeral sandbox on the provider chosen by BoxRouter routing, optionally upload text files, run one shell command, optionally read back files, then terminate the sandbox. Use it when code actually needs to run in an isolated sandbox. Do not use it to preview routing or cost (use explain_route), to plan many invocations (use plan_batch_optimization), or to inspect providers (use list_providers). Not read-only and not idempotent: every call creates a new sandbox, the command can modify or delete files inside it and reach the network if the sandbox has egress, and the sandbox and its files are destroyed on termination, so request needed outputs in return_files. Requires command. Returns provider_id, sandbox_id, exit_code, stdout, stderr, duration_ms, and returned_files (each file up to 1 MiB, otherwise an error entry). Fails with an error if command is empty, arguments are invalid, no provider is eligible, or the command exceeds timeout_sec (default 120 seconds). Commands are treated as untrusted by default. Under restricted tenant egress (deny_all or allowlist), untrusted_code=false is ignored, and the call is rejected if no eligible provider declares egress-policy enforcement.'),
         "annotations": {
             "title": "Run Command in Sandbox",
             "readOnlyHint": False,
@@ -457,69 +457,69 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "command": {"type": "string", "minLength": 1, "description": "Shell command to execute inside the sandbox."},
+                "command": {"type": "string", "minLength": 1, "description": "Shell command to execute inside the sandbox, run by the sandbox shell. Required, non-empty. Example: \"python main.py\"."},
                 "untrusted_code": {
                     "type": "boolean",
                     "default": True,
-                    "description": "Treat command as untrusted code (defaults to true for fail-closed MCP execution; rejected if no provider enforces required isolation and egress policy). Under restricted tenant egress (deny_all / allowlist), false is ignored and the command is still treated as untrusted; false is honored only when the tenant egress policy is unrestricted.",
+                    "description": "Treat the command as untrusted code. Default true (fail-closed). Untrusted code requires at least gvisor isolation and a non-local, non-simulation provider. Under restricted tenant egress (deny_all or allowlist), false is ignored and the command stays untrusted; false is honored only when tenant egress is unrestricted.",
                 },
                 "task_type": {
                     "type": "string",
                     "enum": _TASK_TYPE_VALUES,
-                    "description": "Optional task type (untrusted_code_eval always enforces untrusted-code policy even if untrusted_code=false).",
+                    "description": "Optional task category: lightweight_script, interactive_agent, ci_build_test, heavy_gpu_inference, or untrusted_code_eval. untrusted_code_eval always enforces the untrusted-code policy, even if untrusted_code=false.",
                 },
                 "workload": {
                     "type": "string",
                     "enum": _WORKLOAD_VALUES,
                     "default": "interactive_agent",
-                    "description": "Workload profile guiding routing weights.",
+                    "description": "Workload profile that sets routing weights: interactive_agent (latency-sensitive), ci_build, heavy_compute, or cost_optimized. Default interactive_agent.",
                 },
                 "routing_strategy": {
                     "type": "string",
                     "enum": _ROUTING_STRATEGY_VALUES,
                     "default": "balanced",
-                    "description": "Routing optimization strategy.",
+                    "description": "How eligible providers are ranked: balanced, cost_first, latency_first, reliability_first, or local_first. Default balanced.",
                 },
-                "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "default": 2, "description": "Requested vCPUs."},
-                "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "default": 4.0, "description": "Requested RAM in GB."},
-                "gpu": {"type": "string", "description": "Optional GPU model requirement."},
+                "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "default": 2, "description": "Requested vCPUs, 1 to 64. Default 2."},
+                "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "default": 4.0, "description": "Requested RAM in GB, 0.5 to 256. Default 4.0."},
+                "gpu": {"type": "string", "description": "Optional GPU model the workload needs, used for GPU pricing and capability checks. Omit when no GPU is needed. Example: \"A100\"."},
                 "min_isolation": {
                     "type": "string",
                     "enum": _ISOLATION_VALUES,
                     "default": "process",
-                    "description": "Minimum sandbox isolation tier.",
+                    "description": "Minimum isolation tier: process, container, gvisor, or microvm (weakest to strongest). Default process; untrusted code is raised to at least gvisor by policy.",
                 },
                 "privacy_zone": {
                     "type": "string",
                     "enum": _PRIVACY_ZONE_VALUES,
                     "default": "public_cloud",
-                    "description": "Required privacy / network zone.",
+                    "description": "Required privacy / network zone: local_only, private_vpc, or public_cloud. Default public_cloud.",
                 },
                 "timeout_sec": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 86400,
                     "default": 120,
-                    "description": "Command execution timeout in seconds.",
+                    "description": "Maximum command runtime in seconds, 1 to 86400. Default 120. The command is stopped when it exceeds this.",
                 },
                 "env_vars": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
-                    "description": "Optional environment variables (string key -> string value) passed to command execution.",
+                    "description": "Environment variables for the command, as an object of string names to string values. Example: {\"MODE\": \"test\"}.",
                 },
                 "files": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
-                    "description": "Optional map of sandbox file paths to UTF-8 text contents uploaded before command execution.",
+                    "description": "Files to upload before the command runs, as an object mapping sandbox file paths to UTF-8 text content. Example: {\"main.py\": \"print(1)\"}.",
                 },
                 "return_files": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional list of sandbox file paths to read back after command execution and before auto-termination (max 1 MiB per file).",
+                    "description": "Sandbox file paths to read back after the command finishes and before the sandbox is terminated, returned in returned_files. Max 1 MiB per file. Example: [\"out/result.json\"].",
                 },
                 "tenant_id": {
                     "type": "string",
-                    "description": "Optional tenant ID (non-admin API keys are restricted to their own tenant).",
+                    "description": "Optional tenant ID whose policy and provider rules apply. Omit to use the tenant of the API key; non-admin API keys can only use their own tenant. Example: \"default\".",
                 },
             },
             "required": ["command"],
@@ -573,7 +573,7 @@ for _tool in TOOLS_SCHEMA:
         _props.update(_constraint_schema())
         _props.setdefault("required_capabilities", {
             **_STR_LIST,
-            "description": "Optional provider capability names that must be supported.",
+            "description": "Provider capabilities that must be supported; providers missing any are excluded. Known names include pause_resume, snapshot, gpu, and batch_jobs. Example: [\"snapshot\"].",
         })
 del _tool
 

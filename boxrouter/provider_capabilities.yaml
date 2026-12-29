@@ -306,6 +306,7 @@ providers:
     corrections_vs_previous_catalog:
       - "isolation microvm -> container (default class per Daytona docs and Boxyard)."
     adapter_gap:
+      - "With the Daytona SDK and the default image, the adapter uses Daytona's default snapshot, whose fixed size may be smaller than the requested vCPU/RAM. A non-default image is created with the requested resources."
       - "Daytona offers cold filesystem snapshots, but the BoxRouter adapter does not implement snapshot(); catalog snapshot_support stays none."
       - "Catalog keeps supports_pause_resume true; the adapter's pause calls Daytona stop, which keeps the filesystem but not memory or processes (see pause_resume above)."
     catalog_pricing_discrepancies_not_changed:

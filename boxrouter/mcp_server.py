@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import sys
 from enum import Enum
@@ -20,6 +21,7 @@ from boxrouter.models import (
     TaskType,
     WorkloadProfile,
 )
+from boxrouter.router import describe_execution_differences
 from boxrouter.security import APIKeyManager, AuthPrincipal, open_api_key_store
 
 _E = TypeVar("_E", bound=Enum)
@@ -98,6 +100,52 @@ _BATCH_GROUP_SCHEMA: Dict[str, Any] = {
     },
     "required": ["count"],
 }
+
+_STR_LIST = {"type": "array", "items": {"type": "string", "minLength": 1}}
+
+# Hard routing constraints shared by explain_route and run_in_sandbox. Each one
+# can only narrow the set of eligible providers; none relaxes tenant policy.
+_CONSTRAINT_NUMBERS: Dict[str, str] = {
+    "max_startup_latency_ms": "Hard limit on startup latency (cold start plus observed queue wait) in ms.",
+    "min_reliability": "Hard minimum reliability between 0 and 1 (observed success rate, or declared SLA when unobserved).",
+    "max_cost_usd": "Hard maximum estimated total cost in USD.",
+    "expected_duration_sec": "Expected runtime in seconds, used for cost estimation and provider duration limits.",
+}
+_CONSTRAINT_BOOLS: Dict[str, str] = {
+    "require_filesystem_persistence": "Require that the filesystem survives a stop.",
+    "require_memory_preserving_resume": "Require pause/resume that keeps memory and processes, available through BoxRouter.",
+    "require_snapshot_memory": "Require snapshots that capture memory, available through BoxRouter.",
+    "require_measured_capabilities": "Reject providers whose deciding capability facts are only declared, not measured.",
+}
+_CONSTRAINT_STRS: Dict[str, str] = {
+    "os": "Required operating system (default linux).",
+    "required_failure_recovery": "Required provider-side failure recovery behavior. Providers with unknown behavior are rejected.",
+}
+_CONSTRAINT_LISTS: Dict[str, str] = {
+    "required_regions": "Hard region constraint: only providers in one of these regions are eligible.",
+    "allow_providers": "Only consider these provider IDs (still subject to tenant policy).",
+    "deny_providers": "Exclude these provider IDs.",
+}
+
+
+def _constraint_schema() -> Dict[str, Any]:
+    schema: Dict[str, Any] = {}
+    bounds: Dict[str, Dict[str, Any]] = {
+        "max_startup_latency_ms": {"minimum": 0},
+        "min_reliability": {"minimum": 0, "maximum": 1},
+        "max_cost_usd": {"minimum": 0},
+        "expected_duration_sec": {"exclusiveMinimum": 0},
+    }
+    for k, d in _CONSTRAINT_NUMBERS.items():
+        schema[k] = {"type": "number", **bounds[k], "description": d}
+    for k, d in _CONSTRAINT_BOOLS.items():
+        schema[k] = {"type": "boolean", "default": False, "description": d}
+    for k, d in _CONSTRAINT_STRS.items():
+        schema[k] = {"type": "string", "minLength": 1, "description": d}
+    for k, d in _CONSTRAINT_LISTS.items():
+        schema[k] = {**_STR_LIST, "description": d}
+    return schema
+
 
 TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
@@ -233,7 +281,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "plan_batch_optimization",
         "title": "Plan Batch Optimization",
-        "description": "Split a large-volume or mixed-task batch across providers with automatic right-sizing and invocation-mode cost optimization. Pass either 'groups' for mixed-task batches or top-level 'count' and 'task_type' for a single-group batch.",
+        "description": "Split a large-volume or mixed-task batch across providers with automatic right-sizing and invocation-mode cost optimization. Pass either 'groups' for mixed-task batches or top-level 'count' and 'task_type' for a single-group batch. Under restricted tenant egress (deny_all / allowlist) the batch is treated as untrusted code.",
         "annotations": {
             "title": "Plan Batch Optimization",
             "readOnlyHint": True,
@@ -374,7 +422,18 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
             "idempotentHint": True,
             "openWorldHint": False,
         },
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_differences": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include each provider's sourced execution differences (isolation, persistence, pause/resume and snapshot semantics, failure recovery, billing, limits) and what BoxRouter's adapter supports.",
+                },
+                "provider_id": {"type": "string", "description": "Only return this provider."},
+            },
+            "additionalProperties": False,
+        },
         "outputSchema": {
             "type": "object",
             "properties": {
@@ -506,6 +565,61 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
         },
     },
 ]
+
+
+for _tool in TOOLS_SCHEMA:
+    if _tool["name"] in ("explain_route", "run_in_sandbox"):
+        _props = _tool["inputSchema"]["properties"]
+        _props.update(_constraint_schema())
+        _props.setdefault("required_capabilities", {
+            **_STR_LIST,
+            "description": "Optional provider capability names that must be supported.",
+        })
+del _tool
+
+
+def _parse_caps(v: Any) -> List[str]:
+    if v is None:
+        return []
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        raise ValueError("Invalid required_capabilities: expected an array of non-empty strings")
+    return list(v)
+
+
+def _parse_constraints(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Strictly parse the shared hard constraints. Malformed values are errors."""
+    out: Dict[str, Any] = {}
+    for k in _CONSTRAINT_NUMBERS:
+        v = args.get(k)
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or abs(v) > 1e15 or not math.isfinite(v):
+            raise ValueError(f"Invalid {k}: expected a finite number")
+        if v < 0:
+            raise ValueError(f"Invalid {k}: must be >= 0")
+        out[k] = float(v)
+    for k in _CONSTRAINT_BOOLS:
+        v = args.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, bool):
+            raise ValueError(f"Invalid {k}: expected a boolean")
+        out[k] = v
+    for k in _CONSTRAINT_STRS:
+        v = args.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError(f"Invalid {k}: expected a non-empty string")
+        out[k] = v.strip()
+    for k in _CONSTRAINT_LISTS:
+        v = args.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+            raise ValueError(f"Invalid {k}: expected an array of non-empty strings")
+        out[k] = [x.strip() for x in v]
+    return out
 
 
 def _parse_enum(enum_cls: Type[_E], value: Any, field_name: str) -> _E:
@@ -816,7 +930,21 @@ class BoxRouterMCPServer:
         tenant_id = self._resolve_tenant(args, principal)
 
         if name == "list_providers":
-            return self.router.registry.snapshot_status()
+            include = args.get("include_differences", False)
+            if not isinstance(include, bool):
+                raise ValueError("Invalid include_differences: expected a boolean")
+            only = args.get("provider_id")
+            rows = self.router.registry.snapshot_status()
+            if only is not None:
+                if not isinstance(only, str):
+                    raise ValueError("Invalid provider_id: expected a string")
+                rows = [r for r in rows if r["id"] == only]
+                if not rows:
+                    raise ValueError(f"Unknown provider_id: {only}")
+            if include:
+                for r in rows:
+                    r["execution_differences"] = describe_execution_differences(self.router.registry.get_spec(r["id"]))
+            return rows
 
         if name == "explain_route":
             raw_task_type = args.get("task_type")
@@ -833,6 +961,7 @@ class BoxRouterMCPServer:
                 required_capabilities=list(args.get("required_capabilities", [])),
                 task_type=_parse_enum(TaskType, raw_task_type, "task_type") if raw_task_type else None,
                 untrusted_code=self._mcp_treat_as_untrusted(tenant_id, bool(args.get("untrusted_code", True))),
+                **_parse_constraints(args),
             )
             return self.router.explain_route(req, tenant_id=tenant_id).model_dump(mode="json")
 
@@ -845,6 +974,16 @@ class BoxRouterMCPServer:
                 use_free_tier_first=bool(args.get("use_free_tier_first", True)),
                 max_total_cost_usd=float(max_cost) if max_cost is not None else None,
             )
+            if self.router.caller_egress_restricted(tenant_id):
+                # Same rule as REST /v1/batch/plan: under restricted egress a
+                # caller's batch is untrusted, so the plan matches execution.
+                enforced = self.router.apply_tenant_policy_to_batch(req, tenant_id=tenant_id, force_untrusted=True)
+                plan = self.router.plan_batch(enforced, tenant_id=tenant_id, apply_tenant_policy=False)
+                plan.notes = list(plan.notes) + [
+                    "Restricted tenant egress: MCP batch plans are treated as untrusted code and only use "
+                    "providers that enforce the egress policy."
+                ]
+                return plan.model_dump(mode="json")
             return self.router.plan_batch(req, tenant_id=tenant_id).model_dump(mode="json")
 
         if name == "run_in_sandbox":
@@ -895,6 +1034,10 @@ class BoxRouterMCPServer:
                 privacy_zone=_parse_enum(PrivacyZone, args.get("privacy_zone", "public_cloud"), "privacy_zone"),
                 untrusted_code=raw_untrusted,
                 files=files,
+                required_capabilities=_parse_caps(args.get("required_capabilities")),
+                # The sandbox must live at least as long as the command may run.
+                timeout_sec=max(600, timeout_sec),
+                **_parse_constraints(args),
             )
             effective_req = apply_task_type_security(req)
             effective_untrusted = bool(effective_req.untrusted_code)
@@ -990,7 +1133,14 @@ def run_stdio_server() -> None:
                 "persisted); refusing to start an unauthenticated MCP server.\n"
             )
             raise SystemExit(2)
-        router = BoxRouter(allow_simulated_cloud=resolve_mcp_simulation(), enable_ttl_reaper=False)
+        # Share the control-plane database with the API so operator-set tenant
+        # policy, budgets, BYOK credentials and audit apply to MCP calls too.
+        # With no stored policy the default stays deny_all.
+        router = BoxRouter(
+            db_path=persisted_key_db_path() or ":memory:",
+            allow_simulated_cloud=resolve_mcp_simulation(),
+            enable_ttl_reaper=False,
+        )
         server = BoxRouterMCPServer(router, api_keys=api_keys, key_manager=key_manager)
         for line in sys.stdin:
             line = line.strip()

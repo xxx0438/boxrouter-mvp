@@ -15,6 +15,7 @@ from boxrouter.models import (
     BatchTaskGroup,
     IsolationLevel,
     PrivacyZone,
+    RoutingStrategy,
     SandboxRequest,
     TaskType,
     WorkloadProfile,
@@ -84,6 +85,18 @@ def run(
 @click.option("--task-type", type=click.Choice([t.value for t in TaskType]), default=None, help="Optional task type (e.g. untrusted_code_eval).")
 @click.option("--untrusted-code", is_flag=True, default=False, help="Treat workload as untrusted code.")
 @click.option("--tenant-id", default="default", help="Tenant ID for policy (including egress) evaluation.")
+@click.option("--strategy", type=click.Choice([s.value for s in RoutingStrategy]), default="balanced")
+@click.option("--os", "os_name", default="linux")
+@click.option("--max-startup-ms", type=click.FloatRange(min=0), default=None, help="Hard startup latency limit.")
+@click.option("--min-reliability", type=click.FloatRange(min=0, max=1), default=None)
+@click.option("--max-cost", type=click.FloatRange(min=0), default=None, help="Hard cost limit in USD.")
+@click.option("--expected-sec", type=click.FloatRange(min=0, min_open=True), default=None)
+@click.option("--region", "regions", multiple=True, help="Allowed region (repeatable).")
+@click.option("--require-persistence", is_flag=True)
+@click.option("--require-memory-resume", is_flag=True)
+@click.option("--require-memory-snapshot", is_flag=True)
+@click.option("--require-measured", is_flag=True)
+@click.option("--failure-recovery", default=None)
 def route(
     workload: str,
     vcpu: int,
@@ -95,6 +108,18 @@ def route(
     task_type: str | None,
     untrusted_code: bool,
     tenant_id: str,
+    strategy: str,
+    os_name: str,
+    max_startup_ms: float | None,
+    min_reliability: float | None,
+    max_cost: float | None,
+    expected_sec: float | None,
+    regions: tuple[str, ...],
+    require_persistence: bool,
+    require_memory_resume: bool,
+    require_memory_snapshot: bool,
+    require_measured: bool,
+    failure_recovery: str | None,
 ) -> None:
     """Dry-run single-sandbox routing decision and print candidate score breakdown."""
     resolved_db = os.environ.get("BOXROUTER_DB_PATH") or "boxrouter_control_plane.db"
@@ -110,6 +135,18 @@ def route(
             required_capabilities=list(caps),
             task_type=TaskType(task_type) if task_type else None,
             untrusted_code=untrusted_code,
+            routing_strategy=RoutingStrategy(strategy),
+            os=os_name,
+            max_startup_latency_ms=max_startup_ms,
+            min_reliability=min_reliability,
+            max_cost_usd=max_cost,
+            expected_duration_sec=expected_sec,
+            required_regions=list(regions) or None,
+            require_filesystem_persistence=require_persistence,
+            require_memory_preserving_resume=require_memory_resume,
+            require_snapshot_memory=require_memory_snapshot,
+            require_measured_capabilities=require_measured,
+            required_failure_recovery=failure_recovery,
         )
         decision = router.explain_route(req, tenant_id=tenant_id)
         click.echo(json.dumps(decision.model_dump(mode="json"), indent=2))
@@ -155,12 +192,19 @@ def batch_plan(
 
 
 @main.command()
-def providers() -> None:
+@click.option("--differences", is_flag=True, help="Include sourced execution differences per provider.")
+def providers(differences: bool) -> None:
     """List configured providers, capabilities, isolation, and free-tier status."""
     resolved_db = os.environ.get("BOXROUTER_DB_PATH") or "boxrouter_control_plane.db"
     router = BoxRouter(db_path=resolved_db, allow_simulated_cloud=False, enable_ttl_reaper=False)
     try:
-        click.echo(json.dumps(router.registry.snapshot_status(), indent=2))
+        rows = router.registry.snapshot_status()
+        if differences:
+            from boxrouter.router import describe_execution_differences
+
+            for row in rows:
+                row["execution_differences"] = describe_execution_differences(router.registry.get_spec(row["id"]))
+        click.echo(json.dumps(rows, indent=2))
     finally:
         router.close()
 

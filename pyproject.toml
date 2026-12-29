@@ -20,11 +20,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-e2b = ["e2b>=1.0.0"]
-daytona = ["daytona-sdk>=0.10.0"]
-modal = ["modal>=0.64.0"]
+e2b = ["e2b>=2.0.0"]
+daytona = ["daytona-sdk>=0.200.0"]
+modal = ["modal>=1.0.0"]
 postgres = ["psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
-all = ["e2b>=1.0.0", "daytona-sdk>=0.10.0", "modal>=0.64.0", "psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
+all = ["e2b>=2.0.0", "daytona-sdk>=0.200.0", "modal>=1.0.0", "psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
 
 [project.scripts]
 boxrouter = "boxrouter.cli:main"

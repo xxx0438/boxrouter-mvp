@@ -43,6 +43,12 @@ class EnvironmentProfile(CompatBaseModel):
     require_filesystem_persistence: bool = False
     require_memory_preserving_resume: bool = False
     require_memory_snapshot: bool = False
+    require_measured_capabilities: bool = False
+    required_failure_recovery: Optional[str] = None
+    max_startup_latency_ms: Optional[float] = Field(default=None, ge=0)
+    min_reliability: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    max_cost_usd: Optional[float] = Field(default=None, ge=0)
+    expected_duration_sec: Optional[float] = Field(default=None, gt=0)
     egress_mode: Optional[EgressMode] = None
     env_vars: Dict[str, str] = Field(default_factory=dict)
     secret_refs: List[str] = Field(default_factory=list)
@@ -194,7 +200,15 @@ class EnvironmentProfileManager:
             "required_capabilities": list(profile.required_capabilities),
             "require_filesystem_persistence": profile.require_filesystem_persistence,
             "require_memory_preserving_resume": profile.require_memory_preserving_resume,
-            "require_memory_snapshot": profile.require_memory_snapshot,
+            # SandboxRequest names this require_snapshot_memory; the profile's own
+            # name was silently ignored by pydantic before.
+            "require_snapshot_memory": profile.require_memory_snapshot,
+            "require_measured_capabilities": profile.require_measured_capabilities,
+            "required_failure_recovery": profile.required_failure_recovery,
+            "max_startup_latency_ms": profile.max_startup_latency_ms,
+            "min_reliability": profile.min_reliability,
+            "max_cost_usd": profile.max_cost_usd,
+            "expected_duration_sec": profile.expected_duration_sec,
             "env_vars": dict(profile.env_vars),
             "secret_refs": list(profile.secret_refs),
             "template_version": profile.version,
@@ -203,6 +217,9 @@ class EnvironmentProfileManager:
         if overrides:
             extra_meta = overrides.get("metadata")
             merged_overrides = dict(overrides)
+            if "require_memory_snapshot" in merged_overrides:
+                alias = merged_overrides.pop("require_memory_snapshot")
+                merged_overrides.setdefault("require_snapshot_memory", alias)
             if isinstance(extra_meta, dict):
                 merged_overrides["metadata"] = {**meta, **extra_meta}
             payload.update(merged_overrides)
@@ -235,7 +252,7 @@ class EnvironmentProfileManager:
             base["env_vars"] = dict(profile.env_vars)
         elif spec.adapter == "modal":
             base["image"] = provider_override.get("image", profile.base_image)
-            base["cpu"] = profile.vcpu
+            base["cpu"] = profile.vcpu / 2.0  # Modal physical cores (2 vCPU each)
             base["memory_mb"] = int(profile.ram_gb * 1024)
             base["env_vars"] = dict(profile.env_vars)
         elif spec.adapter == "docker":

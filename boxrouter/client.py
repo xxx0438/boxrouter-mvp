@@ -436,6 +436,32 @@ class BoxRouter:
         ):
             yield secrets_list
 
+    def _submit_batch_with_credentials(
+        self, tenant_id: str, provider_id: str, adapter: ProviderAdapter, req: SandboxRequest, commands: List[str]
+    ) -> List[ExecResult]:
+        """Run a native batch under the tenant's BYOK credentials, redacting them."""
+        if not isinstance(adapter, BaseCloudAdapter):
+            return adapter.submit_batch(req, commands)
+        with self._provider_credentials_context(tenant_id, provider_id) as byok_secrets:
+            if not byok_secrets:
+                return adapter.submit_batch(req, commands)
+            try:
+                results = adapter.submit_batch(req, commands)
+            except Exception as exc:
+                safe = redact_text(str(exc), extra_secrets=byok_secrets)
+                try:
+                    redacted: Exception = exc.__class__(safe)
+                except Exception:
+                    redacted = AdapterError(safe)
+                raise redacted from None
+        return [
+            r.model_copy(update={
+                "stdout": redact_text(r.stdout, extra_secrets=byok_secrets) if r.stdout else r.stdout,
+                "stderr": redact_text(r.stderr, extra_secrets=byok_secrets) if r.stderr else r.stderr,
+            })
+            for r in results
+        ]
+
     def _release_attempt_reservation(self, budget_res_id: Optional[str], task_res_id: Optional[str]) -> None:
         """Release the budget reservation taken for one spawn attempt.
 
@@ -1265,9 +1291,21 @@ class BoxRouter:
         )
         return result
 
+    def _refuse_implicit_resume(self, rec: SandboxRecord) -> None:
+        # Reconnecting to a paused E2B sandbox resumes it; only resume() may do that.
+        from boxrouter.adapters.cloud import E2BAdapter
+
+        adapter = self._adapters[rec.provider_id]
+        if rec.state == SandboxState.PAUSED and isinstance(adapter, E2BAdapter):
+            with adapter._lock:
+                cached = rec.provider_sandbox_id in adapter._sdk_handles
+            if not cached and not rec.provider_sandbox_id.startswith("sim_"):
+                raise AdapterError(f"Sandbox '{rec.sandbox_id}' is paused; resume it first")
+
     def upload_file(self, sandbox_id: str, remote_path: str, content: bytes) -> None:
         rec = self._require_record(sandbox_id)
         self._enforce_sandbox_egress(rec)
+        self._refuse_implicit_resume(rec)
         with self._provider_credentials_context(rec.tenant_id, rec.provider_id):
             self._adapters[rec.provider_id].upload_file(rec.provider_sandbox_id, remote_path, content)
         self.store.log_event(
@@ -1281,6 +1319,7 @@ class BoxRouter:
     def download_file(self, sandbox_id: str, remote_path: str) -> bytes:
         rec = self._require_record(sandbox_id)
         self._enforce_sandbox_egress(rec)
+        self._refuse_implicit_resume(rec)
         with self._provider_credentials_context(rec.tenant_id, rec.provider_id):
             data = self._adapters[rec.provider_id].download_file(rec.provider_sandbox_id, remote_path)
         self.store.log_event(

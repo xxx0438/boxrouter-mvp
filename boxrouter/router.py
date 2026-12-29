@@ -192,6 +192,66 @@ def profile_resource_limits(spec: ProviderSpec) -> Dict[str, float]:
     return out
 
 
+_DIFFERENCE_SECTIONS = ("isolation", "filesystem", "pause_resume", "snapshot", "failure_recovery", "billing", "limits")
+
+
+def describe_execution_differences(spec: ProviderSpec) -> Dict[str, Any]:
+    """Public view of one provider's execution differences.
+
+    Keeps what the provider offers natively (sourced catalog facts) apart from
+    what BoxRouter's adapter can actually do. Contains static catalog data only:
+    no endpoints, credential names, concurrency usage or tenant data.
+    """
+    import copy
+    import json as _json
+
+    profile = spec.execution_profile or {}
+    all_sources = profile.get("_sources") or {}
+    sections: Dict[str, Any] = {}
+    cited: List[str] = []
+    for name in _DIFFERENCE_SECTIONS:
+        section = profile.get(name)
+        if not isinstance(section, dict):
+            continue
+        sections[name] = copy.deepcopy(section)
+        for key in ("sources", "gpu_rate_sources"):
+            for src in section.get(key) or []:
+                if src not in cited:
+                    cited.append(src)
+    limits = profile_resource_limits(spec)
+    mem_ok, mem_why = adapter_memory_pause(spec)
+    snap_ok, snap_why = adapter_snapshot(spec)
+    msnap_ok, msnap_why = adapter_memory_snapshot(spec)
+    out = {
+        "os": spec.os,
+        "region": spec.region,
+        "gpu_types": list(spec.hardware.gpu_types) if spec.capabilities.supports_gpu else [],
+        "effective_limits": {
+            "max_vcpu": min(float(spec.hardware.max_vcpu), limits.get("max_vcpu", float("inf"))),
+            "max_ram_gb": min(float(spec.hardware.max_ram_gb), limits.get("max_ram_gb", float("inf"))),
+            "max_duration_sec": spec.limits.max_duration_sec,
+        },
+        "declared_sla_uptime": spec.sla_uptime,
+        "evidence": str(profile.get("evidence_default", "unknown")) if profile else "unknown",
+        "catalog_retrieved_at": _pricing_retrieved_at() if "_sources" in profile else None,
+        "provider_native": sections,
+        "available_through_boxrouter": {
+            "memory_preserving_resume": {"available": mem_ok, "reason": mem_why},
+            "snapshot": {"available": snap_ok, "reason": snap_why},
+            "memory_snapshot": {"available": msnap_ok, "reason": msnap_why},
+            "egress_enforcement": bool(spec.capabilities.supports_egress_policy),
+        },
+        "adapter_gaps": list(profile.get("adapter_gap") or []),
+        "sources": {
+            src: {k: all_sources[src].get(k) for k in ("name", "url", "license") if all_sources[src].get(k)}
+            for src in cited
+            if isinstance(all_sources.get(src), dict)
+        },
+    }
+    # YAML may produce dates or other non-JSON scalars in custom catalogs.
+    return _json.loads(_json.dumps(out, default=str))
+
+
 class WorkloadAwareRouter:
     """
     Capability-aware scheduler: hard filters, then lowest total cost.
@@ -215,9 +275,10 @@ class WorkloadAwareRouter:
     2. Among providers that pass every hard filter, compute the total cost of
        the task under each provider's own billing basis (minimum billable
        duration, billing unit, per-invocation fee, CPU/RAM/GPU rates, free
-       credit) and pick the lowest. Ties break on startup latency, then
-       self-hosted preference (prefer_self_hosted or local_first, only as a
-       tie-break), startup latency, then priority, then provider id.
+       credit) and pick the lowest. Ties break on self-hosted preference
+       (prefer_self_hosted), then startup latency, then priority, then
+       provider id. latency_first, reliability_first and local_first rank the
+       same survivors by that preference first, then by total cost.
     3. Every other provider is listed with the reason it was excluded or not
        selected.
 

@@ -21,6 +21,7 @@ from boxrouter.client import BoxRouter, NoEligibleProviderError
 from boxrouter.models import BatchRequest, SandboxRequest, SandboxState, TaskStatus
 from boxrouter.policy import EgressPolicy, PolicyViolationError, TenantPolicyRule, evaluate_egress
 from boxrouter.profiles import EnvironmentProfile
+from boxrouter.router import describe_execution_differences
 from boxrouter.security import APIKeyManager, AuthPrincipal, SQLiteAPIKeyStore, open_api_key_store, redact_text
 from boxrouter.vault import is_production_env
 
@@ -346,6 +347,7 @@ def create_app(
                 "effective_isolation": s.effective_isolation().value,
                 "capabilities": s.capabilities.model_dump(),
                 "region": s.region,
+                "execution_differences": describe_execution_differences(s),
             })
         return {"tenant_id": principal.tenant_id, "providers": catalog}
 
@@ -1126,6 +1128,10 @@ def create_app(
         if not prof:
             raise HTTPException(status_code=404, detail="Environment profile not found")
         provider_ids = payload.provider_ids if payload else None
+        # Same caller trust rule as spawn and conformance, so compile does not
+        # report a profile compatible that spawn would refuse.
+        if app.state.router.caller_egress_restricted(principal.tenant_id) and not prof.untrusted_code:
+            prof = prof.model_copy(update={"untrusted_code": True})
         try:
             compiled = app.state.router.profiles.compile_all(
                 prof, tenant_id=principal.tenant_id, provider_ids=provider_ids

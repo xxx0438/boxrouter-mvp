@@ -10,8 +10,8 @@
 ## 2. Deployment & Scaling Topology
 
 - **Local / Single-Node Multi-Process**: Share a persistent SQLite file (`BOXROUTER_DB_PATH=/var/lib/boxrouter/state.db`) with `PRAGMA journal_mode=WAL` and `BEGIN IMMEDIATE` atomic lease transactions. Multiple worker processes share exact provider concurrency caps via `provider_leases`.
-- **Multi-Host PostgreSQL (Not Yet Wired)**:
-  - The current runtime persists control-plane state in single-node SQLite WAL only. Setting `BOXROUTER_DATABASE_URL` refuses startup.
+- **PostgreSQL**:
+  - SQLite is the default. A `postgresql://` `BOXROUTER_DATABASE_URL` makes `GovernanceStore` persist control-plane state in PostgreSQL; startup fails rather than falling back to SQLite. Multi-host production use is not supported.
   - `boxrouter.storage.PostgresCoordinationStore` implements only the coordination subset and is not instantiated by the server or worker runtime. `boxrouter.storage.migrator` exports SQLite snapshots to JSON and compares row-count manifests; there is no automated PostgreSQL importer yet.
 
 ## 3. Rollback & Recovery Procedure

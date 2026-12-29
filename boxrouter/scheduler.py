@@ -593,7 +593,9 @@ class DurableScheduler:
 
             adapter = self._router._adapters[head.provider_id]
             commands = [t.command for t in allowed_tasks]
-            results = adapter.submit_batch(req, commands)
+            results = self._router._submit_batch_with_credentials(
+                head.tenant_id, head.provider_id, adapter, req, commands
+            )
 
             # Recorded cost uses the planner's sourced billing basis
             # (provider_capabilities.yaml), per task, not the providers.yaml
@@ -864,7 +866,9 @@ class DurableScheduler:
                         adapter = self._router._adapters[task.provider_id]
                         startup_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
                         self._router.store.mark_task_running(task.task_id, f"batch_{task.task_id}", queue_wait_ms, startup_ms)
-                        results = adapter.submit_batch(req, [task.command])
+                        results = self._router._submit_batch_with_credentials(
+                            task.tenant_id, task.provider_id, adapter, req, [task.command]
+                        )
                         res = results[0]
                         runtime_sec = max(0.001, res.duration_ms / 1000.0)
                         measured = self._recorded_cost(spec, task, runtime_sec, InvocationMode.BATCH_JOB)

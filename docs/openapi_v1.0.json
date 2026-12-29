@@ -1,5 +1,5 @@
 {
-  "openapi": "3.0.2",
+  "openapi": "3.1.0",
   "info": {
     "title": "BoxRouter Control Plane",
     "description": "Provider-neutral Agent Sandbox Control Plane (v0.5: tenant-isolated Warm Pool, runnable API/Worker modes, RBAC).",
@@ -16,8 +16,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Health Health Get",
-                  "type": "object"
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Health Health Get"
                 }
               }
             }
@@ -50,22 +51,36 @@
         "operationId": "list_providers_v1_providers_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -74,8 +89,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response List Providers V1 Providers Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Providers V1 Providers Get"
                 }
               }
             }
@@ -100,22 +116,36 @@
         "operationId": "get_tenant_metrics_v1_metrics_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -124,8 +154,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Tenant Metrics V1 Metrics Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Tenant Metrics V1 Metrics Get"
                 }
               }
             }
@@ -150,22 +181,36 @@
         "operationId": "get_tenant_cost_v1_cost_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -174,8 +219,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Tenant Cost V1 Cost Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Tenant Cost V1 Cost Get"
                 }
               }
             }
@@ -199,22 +245,36 @@
         "operationId": "pool_status_v1_pool_status_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -223,8 +283,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Pool Status V1 Pool Status Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pool Status V1 Pool Status Get"
                 }
               }
             }
@@ -248,33 +309,47 @@
         "operationId": "pool_prewarm_v1_pool_prewarm_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/PrewarmPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -282,8 +357,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Pool Prewarm V1 Pool Prewarm Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pool Prewarm V1 Pool Prewarm Post"
                 }
               }
             }
@@ -307,33 +383,47 @@
         "operationId": "dry_run_route_v1_route_dry_run_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SandboxRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -341,8 +431,83 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Dry Run Route V1 Route Dry Run Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dry Run Route V1 Route Dry Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/route/shadow": {
+      "post": {
+        "summary": "Shadow Route",
+        "operationId": "shadow_route_v1_route_shadow_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShadowRoutePayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Shadow Route V1 Route Shadow Post"
                 }
               }
             }
@@ -366,33 +531,47 @@
         "operationId": "plan_batch_v1_batch_plan_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BatchRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -400,8 +579,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Plan Batch V1 Batch Plan Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Plan Batch V1 Batch Plan Post"
                 }
               }
             }
@@ -425,33 +605,47 @@
         "operationId": "submit_job_v1_jobs_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BatchRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "202": {
@@ -459,8 +653,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Submit Job V1 Jobs Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Submit Job V1 Jobs Post"
                 }
               }
             }
@@ -484,31 +679,45 @@
         "operationId": "get_job_v1_jobs__job_id__get",
         "parameters": [
           {
+            "name": "job_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Job Id",
-              "type": "string"
-            },
-            "name": "job_id",
-            "in": "path"
+              "type": "string",
+              "title": "Job Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -517,8 +726,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Job V1 Jobs  Job Id  Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Job V1 Jobs  Job Id  Get"
                 }
               }
             }
@@ -542,62 +752,84 @@
         "operationId": "list_job_tasks_v1_jobs__job_id__tasks_get",
         "parameters": [
           {
+            "name": "job_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Job Id",
-              "type": "string"
-            },
-            "name": "job_id",
-            "in": "path"
+              "type": "string",
+              "title": "Job Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "$ref": "#/components/schemas/TaskStatus"
-            },
             "name": "status",
-            "in": "query"
-          },
-          {
+            "in": "query",
             "required": false,
             "schema": {
-              "title": "Offset",
-              "minimum": 0.0,
-              "type": "integer",
-              "default": 0
-            },
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TaskStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
             "name": "offset",
-            "in": "query"
-          },
-          {
+            "in": "query",
             "required": false,
             "schema": {
-              "title": "Limit",
-              "maximum": 500.0,
-              "minimum": 1.0,
               "type": "integer",
-              "default": 50
-            },
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
             "name": "limit",
-            "in": "query"
-          },
-          {
+            "in": "query",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -606,8 +838,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response List Job Tasks V1 Jobs  Job Id  Tasks Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Job Tasks V1 Jobs  Job Id  Tasks Get"
                 }
               }
             }
@@ -631,31 +864,45 @@
         "operationId": "cancel_job_v1_jobs__job_id__cancel_post",
         "parameters": [
           {
+            "name": "job_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Job Id",
-              "type": "string"
-            },
-            "name": "job_id",
-            "in": "path"
+              "type": "string",
+              "title": "Job Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -664,8 +911,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Cancel Job V1 Jobs  Job Id  Cancel Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Job V1 Jobs  Job Id  Cancel Post"
                 }
               }
             }
@@ -689,33 +937,47 @@
         "operationId": "execute_batch_v1_batch_execute_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BatchRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -723,8 +985,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Execute Batch V1 Batch Execute Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Execute Batch V1 Batch Execute Post"
                 }
               }
             }
@@ -743,45 +1006,62 @@
       }
     },
     "/v1/sandboxes": {
-      "get": {
-        "summary": "List Sandboxes",
-        "operationId": "list_sandboxes_v1_sandboxes_get",
+      "post": {
+        "summary": "Spawn Sandbox",
+        "operationId": "spawn_sandbox_v1_sandboxes_post",
         "parameters": [
           {
-            "required": false,
-            "schema": {
-              "$ref": "#/components/schemas/SandboxState"
-            },
-            "name": "state",
-            "in": "query"
-          },
-          {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response List Sandboxes V1 Sandboxes Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Spawn Sandbox V1 Sandboxes Post"
                 }
               }
             }
@@ -798,47 +1078,68 @@
           }
         }
       },
-      "post": {
-        "summary": "Spawn Sandbox",
-        "operationId": "spawn_sandbox_v1_sandboxes_post",
+      "get": {
+        "summary": "List Sandboxes",
+        "operationId": "list_sandboxes_v1_sandboxes_get",
         "parameters": [
           {
+            "name": "state",
+            "in": "query",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
-          },
-          {
-            "required": false,
-            "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SandboxRequest"
-              }
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SandboxState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
             }
           },
-          "required": true
-        },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Spawn Sandbox V1 Sandboxes Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Sandboxes V1 Sandboxes Get"
                 }
               }
             }
@@ -862,42 +1163,56 @@
         "operationId": "exec_command_v1_sandboxes__sandbox_id__exec_post",
         "parameters": [
           {
+            "name": "sandbox_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Sandbox Id",
-              "type": "string"
-            },
-            "name": "sandbox_id",
-            "in": "path"
+              "type": "string",
+              "title": "Sandbox Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ExecPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -905,8 +1220,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Exec Command V1 Sandboxes  Sandbox Id  Exec Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Exec Command V1 Sandboxes  Sandbox Id  Exec Post"
                 }
               }
             }
@@ -925,55 +1241,71 @@
       }
     },
     "/v1/sandboxes/{sandbox_id}/files": {
-      "get": {
-        "summary": "Download File",
-        "operationId": "download_file_v1_sandboxes__sandbox_id__files_get",
+      "post": {
+        "summary": "Upload File",
+        "operationId": "upload_file_v1_sandboxes__sandbox_id__files_post",
         "parameters": [
           {
-            "required": true,
-            "schema": {
-              "title": "Sandbox Id",
-              "type": "string"
-            },
             "name": "sandbox_id",
-            "in": "path"
-          },
-          {
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Path",
-              "type": "string"
-            },
-            "name": "path",
-            "in": "query"
+              "type": "string",
+              "title": "Sandbox Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileUploadPayload"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Download File V1 Sandboxes  Sandbox Id  Files Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Upload File V1 Sandboxes  Sandbox Id  Files Post"
                 }
               }
             }
@@ -990,56 +1322,70 @@
           }
         }
       },
-      "post": {
-        "summary": "Upload File",
-        "operationId": "upload_file_v1_sandboxes__sandbox_id__files_post",
+      "get": {
+        "summary": "Download File",
+        "operationId": "download_file_v1_sandboxes__sandbox_id__files_get",
         "parameters": [
           {
+            "name": "sandbox_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Sandbox Id",
-              "type": "string"
-            },
-            "name": "sandbox_id",
-            "in": "path"
-          },
-          {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
-          },
-          {
-            "required": false,
-            "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FileUploadPayload"
-              }
+              "type": "string",
+              "title": "Sandbox Id"
             }
           },
-          "required": true
-        },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Upload File V1 Sandboxes  Sandbox Id  Files Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Download File V1 Sandboxes  Sandbox Id  Files Get"
                 }
               }
             }
@@ -1063,42 +1409,56 @@
         "operationId": "snapshot_sandbox_v1_sandboxes__sandbox_id__snapshot_post",
         "parameters": [
           {
+            "name": "sandbox_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Sandbox Id",
-              "type": "string"
-            },
-            "name": "sandbox_id",
-            "in": "path"
+              "type": "string",
+              "title": "Sandbox Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SnapshotPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1106,8 +1466,155 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Snapshot Sandbox V1 Sandboxes  Sandbox Id  Snapshot Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Snapshot Sandbox V1 Sandboxes  Sandbox Id  Snapshot Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{sandbox_id}/pause": {
+      "post": {
+        "summary": "Pause Sandbox",
+        "operationId": "pause_sandbox_v1_sandboxes__sandbox_id__pause_post",
+        "parameters": [
+          {
+            "name": "sandbox_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sandbox Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pause Sandbox V1 Sandboxes  Sandbox Id  Pause Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{sandbox_id}/resume": {
+      "post": {
+        "summary": "Resume Sandbox",
+        "operationId": "resume_sandbox_v1_sandboxes__sandbox_id__resume_post",
+        "parameters": [
+          {
+            "name": "sandbox_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sandbox Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Resume Sandbox V1 Sandboxes  Sandbox Id  Resume Post"
                 }
               }
             }
@@ -1131,31 +1638,45 @@
         "operationId": "terminate_sandbox_v1_sandboxes__sandbox_id__delete",
         "parameters": [
           {
+            "name": "sandbox_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Sandbox Id",
-              "type": "string"
-            },
-            "name": "sandbox_id",
-            "in": "path"
+              "type": "string",
+              "title": "Sandbox Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -1164,8 +1685,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Terminate Sandbox V1 Sandboxes  Sandbox Id  Delete",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Terminate Sandbox V1 Sandboxes  Sandbox Id  Delete"
                 }
               }
             }
@@ -1189,41 +1711,62 @@
         "operationId": "list_audit_v1_audit_get",
         "parameters": [
           {
-            "required": false,
-            "schema": {
-              "title": "Sandbox Id",
-              "type": "string"
-            },
             "name": "sandbox_id",
-            "in": "query"
-          },
-          {
+            "in": "query",
             "required": false,
             "schema": {
-              "title": "Limit",
-              "type": "integer",
-              "default": 50
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sandbox Id"
+            }
+          },
+          {
             "name": "limit",
-            "in": "query"
-          },
-          {
+            "in": "query",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
+              "type": "integer",
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -1232,8 +1775,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response List Audit V1 Audit Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Audit V1 Audit Get"
                 }
               }
             }
@@ -1252,37 +1796,62 @@
       }
     },
     "/v1/workspaces": {
-      "get": {
-        "summary": "List Workspaces",
-        "operationId": "list_workspaces_v1_workspaces_get",
+      "post": {
+        "summary": "Create Workspace",
+        "operationId": "create_workspace_v1_workspaces_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkspacePayload"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {
+          "201": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response List Workspaces V1 Workspaces Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Workspace V1 Workspaces Post"
                 }
               }
             }
@@ -1299,47 +1868,52 @@
           }
         }
       },
-      "post": {
-        "summary": "Create Workspace",
-        "operationId": "create_workspace_v1_workspaces_post",
+      "get": {
+        "summary": "List Workspaces",
+        "operationId": "list_workspaces_v1_workspaces_get",
         "parameters": [
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateWorkspacePayload"
-              }
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
             }
           },
-          "required": true
-        },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
         "responses": {
-          "201": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Create Workspace V1 Workspaces Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Workspaces V1 Workspaces Get"
                 }
               }
             }
@@ -1363,33 +1937,47 @@
         "operationId": "create_session_v1_sessions_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CreateSessionPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1397,8 +1985,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Create Session V1 Sessions Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Session V1 Sessions Post"
                 }
               }
             }
@@ -1422,31 +2011,45 @@
         "operationId": "get_session_v1_sessions__session_id__get",
         "parameters": [
           {
+            "name": "session_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Session Id",
-              "type": "string"
-            },
-            "name": "session_id",
-            "in": "path"
+              "type": "string",
+              "title": "Session Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -1455,8 +2058,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Session V1 Sessions  Session Id  Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Session V1 Sessions  Session Id  Get"
                 }
               }
             }
@@ -1480,42 +2084,56 @@
         "operationId": "exec_session_v1_sessions__session_id__exec_post",
         "parameters": [
           {
+            "name": "session_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Session Id",
-              "type": "string"
-            },
-            "name": "session_id",
-            "in": "path"
+              "type": "string",
+              "title": "Session Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ExecPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1523,8 +2141,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Exec Session V1 Sessions  Session Id  Exec Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Exec Session V1 Sessions  Session Id  Exec Post"
                 }
               }
             }
@@ -1548,31 +2167,45 @@
         "operationId": "pause_session_v1_sessions__session_id__pause_post",
         "parameters": [
           {
+            "name": "session_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Session Id",
-              "type": "string"
-            },
-            "name": "session_id",
-            "in": "path"
+              "type": "string",
+              "title": "Session Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -1581,8 +2214,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Pause Session V1 Sessions  Session Id  Pause Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pause Session V1 Sessions  Session Id  Pause Post"
                 }
               }
             }
@@ -1606,31 +2240,45 @@
         "operationId": "resume_session_v1_sessions__session_id__resume_post",
         "parameters": [
           {
+            "name": "session_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Session Id",
-              "type": "string"
-            },
-            "name": "session_id",
-            "in": "path"
+              "type": "string",
+              "title": "Session Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -1639,8 +2287,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Resume Session V1 Sessions  Session Id  Resume Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Resume Session V1 Sessions  Session Id  Resume Post"
                 }
               }
             }
@@ -1664,42 +2313,56 @@
         "operationId": "snapshot_session_v1_sessions__session_id__snapshot_post",
         "parameters": [
           {
+            "name": "session_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Session Id",
-              "type": "string"
-            },
-            "name": "session_id",
-            "in": "path"
+              "type": "string",
+              "title": "Session Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SnapshotPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1707,8 +2370,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Snapshot Session V1 Sessions  Session Id  Snapshot Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Snapshot Session V1 Sessions  Session Id  Snapshot Post"
                 }
               }
             }
@@ -1732,42 +2396,56 @@
         "operationId": "record_artifact_v1_sessions__session_id__artifacts_post",
         "parameters": [
           {
+            "name": "session_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Session Id",
-              "type": "string"
-            },
-            "name": "session_id",
-            "in": "path"
+              "type": "string",
+              "title": "Session Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RecordArtifactPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1775,8 +2453,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Record Artifact V1 Sessions  Session Id  Artifacts Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Record Artifact V1 Sessions  Session Id  Artifacts Post"
                 }
               }
             }
@@ -1800,42 +2479,56 @@
         "operationId": "close_session_v1_sessions__session_id__close_post",
         "parameters": [
           {
+            "name": "session_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Session Id",
-              "type": "string"
-            },
-            "name": "session_id",
-            "in": "path"
+              "type": "string",
+              "title": "Session Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CloseSessionPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1843,8 +2536,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Close Session V1 Sessions  Session Id  Close Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Close Session V1 Sessions  Session Id  Close Post"
                 }
               }
             }
@@ -1863,37 +2557,62 @@
       }
     },
     "/v1/secrets": {
-      "get": {
-        "summary": "List Secrets",
-        "operationId": "list_secrets_v1_secrets_get",
+      "post": {
+        "summary": "Put Secret",
+        "operationId": "put_secret_v1_secrets_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutSecretPayload"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {
+          "201": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response List Secrets V1 Secrets Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Put Secret V1 Secrets Post"
                 }
               }
             }
@@ -1910,47 +2629,52 @@
           }
         }
       },
-      "post": {
-        "summary": "Put Secret",
-        "operationId": "put_secret_v1_secrets_post",
+      "get": {
+        "summary": "List Secrets",
+        "operationId": "list_secrets_v1_secrets_get",
         "parameters": [
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PutSecretPayload"
-              }
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
             }
           },
-          "required": true
-        },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
         "responses": {
-          "201": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Put Secret V1 Secrets Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Secrets V1 Secrets Get"
                 }
               }
             }
@@ -1974,31 +2698,45 @@
         "operationId": "revoke_secret_v1_secrets__secret_id__revoke_post",
         "parameters": [
           {
+            "name": "secret_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Secret Id",
-              "type": "string"
-            },
-            "name": "secret_id",
-            "in": "path"
+              "type": "string",
+              "title": "Secret Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2007,8 +2745,145 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Revoke Secret V1 Secrets  Secret Id  Revoke Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Revoke Secret V1 Secrets  Secret Id  Revoke Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/policy/tenant": {
+      "get": {
+        "summary": "Get Tenant Policy",
+        "operationId": "get_tenant_policy_v1_policy_tenant_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Tenant Policy V1 Policy Tenant Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Set Tenant Policy",
+        "operationId": "set_tenant_policy_v1_policy_tenant_put",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TenantPolicyRule"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Tenant Policy V1 Policy Tenant Put"
                 }
               }
             }
@@ -2032,33 +2907,47 @@
         "operationId": "evaluate_policy_v1_policy_evaluate_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SandboxRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2066,8 +2955,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Evaluate Policy V1 Policy Evaluate Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Evaluate Policy V1 Policy Evaluate Post"
                 }
               }
             }
@@ -2088,36 +2978,51 @@
     "/v1/policy/egress/check": {
       "post": {
         "summary": "Check Egress",
+        "description": "Advisory egress policy evaluation only; does not intercept or block live network traffic.",
         "operationId": "check_egress_v1_policy_egress_check_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/EgressCheckPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2125,8 +3030,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Check Egress V1 Policy Egress Check Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Check Egress V1 Policy Egress Check Post"
                 }
               }
             }
@@ -2150,34 +3056,48 @@
         "operationId": "export_audit_v1_audit_export_get",
         "parameters": [
           {
-            "required": false,
-            "schema": {
-              "title": "Limit",
-              "maximum": 5000.0,
-              "minimum": 1.0,
-              "type": "integer",
-              "default": 500
-            },
             "name": "limit",
-            "in": "query"
-          },
-          {
+            "in": "query",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
+              "type": "integer",
+              "maximum": 5000,
+              "minimum": 1,
+              "default": 500,
+              "title": "Limit"
+            }
+          },
+          {
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2186,8 +3106,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Export Audit V1 Audit Export Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Export Audit V1 Audit Export Get"
                 }
               }
             }
@@ -2211,22 +3132,36 @@
         "operationId": "finops_dashboard_v1_finops_dashboard_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2235,8 +3170,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Finops Dashboard V1 Finops Dashboard Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finops Dashboard V1 Finops Dashboard Get"
                 }
               }
             }
@@ -2260,33 +3196,47 @@
         "operationId": "finops_import_usage_v1_finops_usage_import_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UsageImportPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2294,8 +3244,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Finops Import Usage V1 Finops Usage Import Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finops Import Usage V1 Finops Usage Import Post"
                 }
               }
             }
@@ -2319,31 +3270,52 @@
         "operationId": "finops_discrepancies_v1_finops_discrepancies_get",
         "parameters": [
           {
-            "required": false,
-            "schema": {
-              "title": "Status",
-              "type": "string"
-            },
             "name": "status",
-            "in": "query"
-          },
-          {
+            "in": "query",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2352,8 +3324,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Finops Discrepancies V1 Finops Discrepancies Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finops Discrepancies V1 Finops Discrepancies Get"
                 }
               }
             }
@@ -2377,33 +3350,47 @@
         "operationId": "finops_set_budget_v1_finops_budgets_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SetBudgetPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -2411,8 +3398,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Finops Set Budget V1 Finops Budgets Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finops Set Budget V1 Finops Budgets Post"
                 }
               }
             }
@@ -2436,33 +3424,47 @@
         "operationId": "finops_check_budget_v1_finops_budgets_check_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BudgetCheckPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2470,8 +3472,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Finops Check Budget V1 Finops Budgets Check Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finops Check Budget V1 Finops Budgets Check Post"
                 }
               }
             }
@@ -2495,22 +3498,36 @@
         "operationId": "finops_routing_report_v1_finops_routing_report_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2519,8 +3536,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Finops Routing Report V1 Finops Routing Report Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finops Routing Report V1 Finops Routing Report Get"
                 }
               }
             }
@@ -2544,22 +3562,36 @@
         "operationId": "get_slo_v1_slo_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2568,8 +3600,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Slo V1 Slo Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Slo V1 Slo Get"
                 }
               }
             }
@@ -2593,22 +3626,36 @@
         "operationId": "admin_doctor_v1_admin_doctor_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2617,8 +3664,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin Doctor V1 Admin Doctor Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Doctor V1 Admin Doctor Get"
                 }
               }
             }
@@ -2642,22 +3690,36 @@
         "operationId": "admin_metrics_v1_admin_metrics_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2666,8 +3728,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin Metrics V1 Admin Metrics Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Metrics V1 Admin Metrics Get"
                 }
               }
             }
@@ -2691,22 +3754,36 @@
         "operationId": "admin_providers_v1_admin_providers_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2715,8 +3792,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin Providers V1 Admin Providers Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Providers V1 Admin Providers Get"
                 }
               }
             }
@@ -2740,22 +3818,36 @@
         "operationId": "admin_cost_v1_admin_cost_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2764,8 +3856,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin Cost V1 Admin Cost Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Cost V1 Admin Cost Get"
                 }
               }
             }
@@ -2789,22 +3882,36 @@
         "operationId": "admin_list_keys_v1_admin_keys_get",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2813,8 +3920,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin List Keys V1 Admin Keys Get",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin List Keys V1 Admin Keys Get"
                 }
               }
             }
@@ -2836,33 +3944,47 @@
         "operationId": "admin_create_key_v1_admin_keys_post",
         "parameters": [
           {
+            "name": "authorization",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
-            "name": "authorization",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
           },
           {
+            "name": "x-api-key",
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
-            "name": "x-api-key",
-            "in": "header"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CreateKeyPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -2870,8 +3992,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin Create Key V1 Admin Keys Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Create Key V1 Admin Keys Post"
                 }
               }
             }
@@ -2895,42 +4018,56 @@
         "operationId": "admin_rotate_key_v1_admin_keys__key_id__rotate_post",
         "parameters": [
           {
+            "name": "key_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Key Id",
-              "type": "string"
-            },
-            "name": "key_id",
-            "in": "path"
+              "type": "string",
+              "title": "Key Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RotateKeyPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2938,8 +4075,9 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin Rotate Key V1 Admin Keys  Key Id  Rotate Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Rotate Key V1 Admin Keys  Key Id  Rotate Post"
                 }
               }
             }
@@ -2963,31 +4101,45 @@
         "operationId": "admin_disable_key_v1_admin_keys__key_id__disable_post",
         "parameters": [
           {
+            "name": "key_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "title": "Key Id",
-              "type": "string"
-            },
-            "name": "key_id",
-            "in": "path"
+              "type": "string",
+              "title": "Key Id"
+            }
           },
           {
-            "required": false,
-            "schema": {
-              "title": "Authorization",
-              "type": "string"
-            },
             "name": "authorization",
-            "in": "header"
-          },
-          {
+            "in": "header",
             "required": false,
             "schema": {
-              "title": "X-Api-Key",
-              "type": "string"
-            },
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
             "name": "x-api-key",
-            "in": "header"
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -2996,8 +4148,761 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin Disable Key V1 Admin Keys  Key Id  Disable Post",
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Disable Key V1 Admin Keys  Key Id  Disable Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles": {
+      "post": {
+        "summary": "Save Environment Profile",
+        "operationId": "save_environment_profile_v1_profiles_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentProfile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Save Environment Profile V1 Profiles Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List Environment Profiles",
+        "operationId": "list_environment_profiles_v1_profiles_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Environment Profiles V1 Profiles Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles/{profile_id}": {
+      "get": {
+        "summary": "Get Environment Profile",
+        "operationId": "get_environment_profile_v1_profiles__profile_id__get",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Profile Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Environment Profile V1 Profiles  Profile Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Environment Profile",
+        "operationId": "delete_environment_profile_v1_profiles__profile_id__delete",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Profile Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Environment Profile V1 Profiles  Profile Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles/{profile_id}/compile": {
+      "post": {
+        "summary": "Compile Environment Profile",
+        "operationId": "compile_environment_profile_v1_profiles__profile_id__compile_post",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Profile Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ProfileCompilePayload"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Compile Environment Profile V1 Profiles  Profile Id  Compile Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles/{profile_id}/spawn": {
+      "post": {
+        "summary": "Spawn From Environment Profile",
+        "operationId": "spawn_from_environment_profile_v1_profiles__profile_id__spawn_post",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Profile Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ProfileSpawnPayload"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Spawn From Environment Profile V1 Profiles  Profile Id  Spawn Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles/{profile_id}/conformance": {
+      "post": {
+        "summary": "Conformance Environment Profile",
+        "operationId": "conformance_environment_profile_v1_profiles__profile_id__conformance_post",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Profile Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileConformancePayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Conformance Environment Profile V1 Profiles  Profile Id  Conformance Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/byok/credentials": {
+      "post": {
+        "summary": "Save Byok Credential",
+        "operationId": "save_byok_credential_v1_byok_credentials_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BYOKCredentialPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Save Byok Credential V1 Byok Credentials Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List Byok Credentials",
+        "operationId": "list_byok_credentials_v1_byok_credentials_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Byok Credentials V1 Byok Credentials Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/byok/credentials/{provider_id}": {
+      "delete": {
+        "summary": "Revoke Byok Credential",
+        "operationId": "revoke_byok_credential_v1_byok_credentials__provider_id__delete",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Revoke Byok Credential V1 Byok Credentials  Provider Id  Delete"
                 }
               }
             }
@@ -3018,536 +4923,977 @@
   },
   "components": {
     "schemas": {
-      "BatchRequest": {
-        "title": "BatchRequest",
-        "required": [
-          "groups"
-        ],
+      "BYOKCredentialPayload": {
+        "properties": {
+          "provider_id": {
+            "type": "string",
+            "title": "Provider Id"
+          },
+          "api_key": {
+            "type": "string",
+            "title": "Api Key"
+          },
+          "api_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Secret"
+          }
+        },
         "type": "object",
+        "required": [
+          "provider_id",
+          "api_key"
+        ],
+        "title": "BYOKCredentialPayload"
+      },
+      "BatchRequest": {
         "properties": {
           "groups": {
-            "title": "Groups",
-            "type": "array",
             "items": {
               "$ref": "#/components/schemas/BatchTaskGroup"
-            }
-          },
-          "prefer_self_hosted": {
-            "title": "Prefer Self Hosted",
-            "type": "boolean",
-            "default": true
-          },
-          "use_free_tier_first": {
-            "title": "Use Free Tier First",
-            "type": "boolean",
-            "default": true
-          },
-          "max_total_cost_usd": {
-            "title": "Max Total Cost Usd",
-            "type": "number"
-          },
-          "idempotency_key": {
-            "title": "Idempotency Key",
-            "type": "string"
-          },
-          "deadline_sec": {
-            "title": "Deadline Sec",
-            "maximum": 86400.0,
-            "minimum": 1.0,
-            "type": "integer"
-          },
-          "max_retries": {
-            "title": "Max Retries",
-            "maximum": 10.0,
-            "minimum": 0.0,
-            "type": "integer",
-            "default": 2
-          }
-        },
-        "description": "Pydantic v1 / v2 compatible BaseModel."
-      },
-      "BatchTaskGroup": {
-        "title": "BatchTaskGroup",
-        "type": "object",
-        "properties": {
-          "group_id": {
-            "title": "Group Id",
-            "type": "string",
-            "default": "group_1"
-          },
-          "task_type": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/TaskType"
-              }
-            ],
-            "default": "lightweight_script"
-          },
-          "count": {
-            "title": "Count",
-            "maximum": 50000.0,
-            "minimum": 1.0,
-            "type": "integer",
-            "default": 1
-          },
-          "avg_active_sec": {
-            "title": "Avg Active Sec",
-            "maximum": 86400.0,
-            "minimum": 1.0,
-            "type": "integer",
-            "default": 10
-          },
-          "avg_idle_sec": {
-            "title": "Avg Idle Sec",
-            "maximum": 86400.0,
-            "minimum": 0.0,
-            "type": "integer",
-            "default": 0
-          },
-          "vcpu": {
-            "title": "Vcpu",
-            "type": "integer"
-          },
-          "ram_gb": {
-            "title": "Ram Gb",
-            "type": "number"
-          },
-          "gpu": {
-            "title": "Gpu",
-            "type": "string"
-          },
-          "image": {
-            "title": "Image",
-            "type": "string",
-            "default": "python:3.12-slim"
-          },
-          "workspace_id": {
-            "title": "Workspace Id",
-            "type": "string",
-            "default": "default"
-          },
-          "template_version": {
-            "title": "Template Version",
-            "type": "string",
-            "default": "v1"
-          },
-          "network_policy_version": {
-            "title": "Network Policy Version",
-            "type": "string",
-            "default": "default"
-          },
-          "min_isolation": {
-            "$ref": "#/components/schemas/IsolationLevel"
-          },
-          "privacy_zone": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/PrivacyZone"
-              }
-            ],
-            "default": "public_cloud"
-          },
-          "allow_sandbox_reuse": {
-            "title": "Allow Sandbox Reuse",
-            "type": "boolean"
-          },
-          "calls_per_reused_sandbox": {
-            "title": "Calls Per Reused Sandbox",
-            "maximum": 100.0,
-            "minimum": 1.0,
-            "type": "integer",
-            "default": 10
-          },
-          "commands": {
-            "title": "Commands",
+            },
             "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "allow_providers": {
-            "title": "Allow Providers",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "deny_providers": {
-            "title": "Deny Providers",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "description": "Pydantic v1 / v2 compatible BaseModel."
-      },
-      "BudgetCheckPayload": {
-        "title": "BudgetCheckPayload",
-        "required": [
-          "estimated_cost_usd"
-        ],
-        "type": "object",
-        "properties": {
-          "estimated_cost_usd": {
-            "title": "Estimated Cost Usd",
-            "type": "number"
+            "title": "Groups"
           },
           "project_id": {
-            "title": "Project Id",
             "type": "string",
+            "title": "Project Id",
             "default": "default"
           },
           "agent_id": {
-            "title": "Agent Id",
             "type": "string",
+            "title": "Agent Id",
             "default": "default"
           },
-          "provider_id": {
-            "title": "Provider Id",
-            "type": "string"
-          },
-          "duration_sec": {
-            "title": "Duration Sec",
-            "type": "integer",
-            "default": 0
-          }
-        }
-      },
-      "CloseSessionPayload": {
-        "title": "CloseSessionPayload",
-        "type": "object",
-        "properties": {
-          "archive_workspace": {
-            "title": "Archive Workspace",
+          "prefer_self_hosted": {
             "type": "boolean",
-            "default": false
-          }
-        }
-      },
-      "CreateKeyPayload": {
-        "title": "CreateKeyPayload",
-        "required": [
-          "tenant_id"
-        ],
-        "type": "object",
-        "properties": {
-          "tenant_id": {
-            "title": "Tenant Id",
-            "type": "string"
+            "title": "Prefer Self Hosted",
+            "default": true
           },
-          "role": {
-            "title": "Role",
+          "use_free_tier_first": {
+            "type": "boolean",
+            "title": "Use Free Tier First",
+            "default": true
+          },
+          "max_total_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Total Cost Usd"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "deadline_sec": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline Sec"
+          },
+          "max_retries": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Max Retries",
+            "default": 2
+          }
+        },
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "title": "BatchRequest"
+      },
+      "BatchTaskGroup": {
+        "properties": {
+          "group_id": {
             "type": "string",
-            "default": "tenant"
+            "title": "Group Id",
+            "default": "group_1"
           },
-          "ttl_sec": {
-            "title": "Ttl Sec",
-            "type": "integer"
-          }
-        }
-      },
-      "CreateSessionPayload": {
-        "title": "CreateSessionPayload",
-        "required": [
-          "workspace_id"
-        ],
-        "type": "object",
-        "properties": {
+          "task_type": {
+            "$ref": "#/components/schemas/TaskType",
+            "default": "lightweight_script"
+          },
+          "count": {
+            "type": "integer",
+            "maximum": 50000.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "default": 1
+          },
+          "avg_active_sec": {
+            "type": "integer",
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Avg Active Sec",
+            "default": 10
+          },
+          "avg_idle_sec": {
+            "type": "integer",
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Avg Idle Sec",
+            "default": 0
+          },
+          "vcpu": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vcpu"
+          },
+          "ram_gb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Gb"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu"
+          },
+          "image": {
+            "type": "string",
+            "title": "Image",
+            "default": "python:3.12-slim"
+          },
           "workspace_id": {
-            "title": "Workspace Id",
-            "type": "string"
-          },
-          "request": {
-            "$ref": "#/components/schemas/SandboxRequest"
-          },
-          "max_idle_sec": {
-            "title": "Max Idle Sec",
-            "type": "integer",
-            "default": 1800
-          },
-          "max_duration_sec": {
-            "title": "Max Duration Sec",
-            "type": "integer",
-            "default": 14400
-          }
-        }
-      },
-      "CreateWorkspacePayload": {
-        "title": "CreateWorkspacePayload",
-        "required": [
-          "name"
-        ],
-        "type": "object",
-        "properties": {
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "project_id": {
-            "title": "Project Id",
             "type": "string",
+            "title": "Workspace Id",
             "default": "default"
           },
           "template_version": {
-            "title": "Template Version",
             "type": "string",
+            "title": "Template Version",
+            "default": "v1"
+          },
+          "network_policy_version": {
+            "type": "string",
+            "title": "Network Policy Version",
+            "default": "default"
+          },
+          "min_isolation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IsolationLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "privacy_zone": {
+            "$ref": "#/components/schemas/PrivacyZone",
+            "default": "public_cloud"
+          },
+          "allow_sandbox_reuse": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Sandbox Reuse"
+          },
+          "calls_per_reused_sandbox": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Calls Per Reused Sandbox",
+            "default": 10
+          },
+          "commands": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Commands"
+          },
+          "allow_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Providers"
+          },
+          "deny_providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Deny Providers"
+          }
+        },
+        "type": "object",
+        "title": "BatchTaskGroup"
+      },
+      "BudgetCheckPayload": {
+        "properties": {
+          "estimated_cost_usd": {
+            "type": "number",
+            "title": "Estimated Cost Usd"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id",
+            "default": "default"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id",
+            "default": "default"
+          },
+          "provider_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Id"
+          },
+          "duration_sec": {
+            "type": "integer",
+            "title": "Duration Sec",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "estimated_cost_usd"
+        ],
+        "title": "BudgetCheckPayload"
+      },
+      "CloseSessionPayload": {
+        "properties": {
+          "archive_workspace": {
+            "type": "boolean",
+            "title": "Archive Workspace",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "CloseSessionPayload"
+      },
+      "CreateKeyPayload": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "title": "Tenant Id"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "default": "tenant"
+          },
+          "ttl_sec": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ttl Sec"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenant_id"
+        ],
+        "title": "CreateKeyPayload"
+      },
+      "CreateSessionPayload": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "title": "Workspace Id"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_idle_sec": {
+            "type": "integer",
+            "title": "Max Idle Sec",
+            "default": 1800
+          },
+          "max_duration_sec": {
+            "type": "integer",
+            "title": "Max Duration Sec",
+            "default": 14400
+          }
+        },
+        "type": "object",
+        "required": [
+          "workspace_id"
+        ],
+        "title": "CreateSessionPayload"
+      },
+      "CreateWorkspacePayload": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id",
+            "default": "default"
+          },
+          "template_version": {
+            "type": "string",
+            "title": "Template Version",
             "default": "v1"
           },
           "git_repo": {
-            "title": "Git Repo",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Repo"
           },
           "git_branch": {
-            "title": "Git Branch",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Branch"
           }
-        }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "CreateWorkspacePayload"
       },
       "EgressCheckPayload": {
-        "title": "EgressCheckPayload",
-        "required": [
-          "target_host"
-        ],
-        "type": "object",
         "properties": {
           "target_host": {
-            "title": "Target Host",
-            "type": "string"
+            "type": "string",
+            "title": "Target Host"
           },
           "target_port": {
-            "title": "Target Port",
             "type": "integer",
+            "title": "Target Port",
             "default": 443
           },
           "policy": {
-            "$ref": "#/components/schemas/EgressPolicy"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EgressPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
-        }
+        },
+        "type": "object",
+        "required": [
+          "target_host"
+        ],
+        "title": "EgressCheckPayload"
       },
       "EgressMode": {
-        "title": "EgressMode",
+        "type": "string",
         "enum": [
           "deny_all",
           "allowlist",
           "unrestricted"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "EgressMode"
       },
       "EgressPolicy": {
-        "title": "EgressPolicy",
-        "type": "object",
         "properties": {
           "version": {
-            "title": "Version",
             "type": "string",
+            "title": "Version",
             "default": "v1"
           },
           "mode": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/EgressMode"
-              }
-            ],
+            "$ref": "#/components/schemas/EgressMode",
             "default": "deny_all"
           },
           "allowed_domains": {
-            "title": "Allowed Domains",
-            "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "type": "array",
+            "title": "Allowed Domains"
           },
           "allowed_cidrs": {
-            "title": "Allowed Cidrs",
-            "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "type": "array",
+            "title": "Allowed Cidrs"
           },
           "allowed_ports": {
-            "title": "Allowed Ports",
-            "type": "array",
             "items": {
               "type": "integer"
-            }
+            },
+            "type": "array",
+            "title": "Allowed Ports"
           },
           "block_metadata_and_private": {
-            "title": "Block Metadata And Private",
             "type": "boolean",
+            "title": "Block Metadata And Private",
             "default": true
           }
         },
-        "description": "Pydantic v1 / v2 compatible BaseModel."
-      },
-      "ExecPayload": {
-        "title": "ExecPayload",
-        "required": [
-          "command"
-        ],
         "type": "object",
+        "title": "EgressPolicy"
+      },
+      "EnvironmentProfile": {
         "properties": {
-          "command": {
-            "title": "Command",
-            "type": "string"
+          "profile_id": {
+            "type": "string",
+            "title": "Profile Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "default": "v1"
+          },
+          "tenant_id": {
+            "type": "string",
+            "title": "Tenant Id",
+            "default": "default"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "os": {
+            "type": "string",
+            "title": "Os",
+            "default": "linux"
+          },
+          "base_image": {
+            "type": "string",
+            "title": "Base Image",
+            "default": "python:3.12-slim"
+          },
+          "runtime": {
+            "type": "string",
+            "title": "Runtime",
+            "default": "python:3.12"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "vcpu": {
+            "type": "integer",
+            "maximum": 64.0,
+            "minimum": 1.0,
+            "title": "Vcpu",
+            "default": 2
+          },
+          "ram_gb": {
+            "type": "number",
+            "maximum": 256.0,
+            "minimum": 0.5,
+            "title": "Ram Gb",
+            "default": 4.0
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu"
           },
           "timeout_sec": {
-            "title": "Timeout Sec",
             "type": "integer",
+            "maximum": 86400.0,
+            "minimum": 10.0,
+            "title": "Timeout Sec",
+            "default": 600
+          },
+          "min_isolation": {
+            "$ref": "#/components/schemas/IsolationLevel",
+            "default": "process"
+          },
+          "untrusted_code": {
+            "type": "boolean",
+            "title": "Untrusted Code",
+            "default": false
+          },
+          "privacy_zone": {
+            "$ref": "#/components/schemas/PrivacyZone",
+            "default": "public_cloud"
+          },
+          "required_regions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Regions"
+          },
+          "required_capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Required Capabilities"
+          },
+          "require_filesystem_persistence": {
+            "type": "boolean",
+            "title": "Require Filesystem Persistence",
+            "default": false
+          },
+          "require_memory_preserving_resume": {
+            "type": "boolean",
+            "title": "Require Memory Preserving Resume",
+            "default": false
+          },
+          "require_memory_snapshot": {
+            "type": "boolean",
+            "title": "Require Memory Snapshot",
+            "default": false
+          },
+          "require_measured_capabilities": {
+            "type": "boolean",
+            "title": "Require Measured Capabilities",
+            "default": false
+          },
+          "required_failure_recovery": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Failure Recovery"
+          },
+          "max_startup_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Startup Latency Ms"
+          },
+          "min_reliability": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Reliability"
+          },
+          "max_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Usd"
+          },
+          "expected_duration_sec": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Duration Sec"
+          },
+          "egress_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EgressMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "env_vars": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Env Vars"
+          },
+          "secret_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secret Refs"
+          },
+          "provider_templates": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Provider Templates"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile_id",
+          "name"
+        ],
+        "title": "EnvironmentProfile",
+        "description": "Declarative Environment Contract (OS + image + runtime + tools + hardware + network + persistence + security)."
+      },
+      "ExecPayload": {
+        "properties": {
+          "command": {
+            "type": "string",
+            "title": "Command"
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "title": "Timeout Sec",
             "default": 120
           },
           "env_vars": {
-            "title": "Env Vars",
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
-            }
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Env Vars"
           }
-        }
+        },
+        "type": "object",
+        "required": [
+          "command"
+        ],
+        "title": "ExecPayload"
       },
       "FileUploadPayload": {
-        "title": "FileUploadPayload",
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "content_b64": {
+            "type": "string",
+            "title": "Content B64"
+          }
+        },
+        "type": "object",
         "required": [
           "path",
           "content_b64"
         ],
-        "type": "object",
-        "properties": {
-          "path": {
-            "title": "Path",
-            "type": "string"
-          },
-          "content_b64": {
-            "title": "Content B64",
-            "type": "string"
-          }
-        }
+        "title": "FileUploadPayload"
       },
       "HTTPValidationError": {
-        "title": "HTTPValidationError",
-        "type": "object",
         "properties": {
           "detail": {
-            "title": "Detail",
-            "type": "array",
             "items": {
               "$ref": "#/components/schemas/ValidationError"
-            }
+            },
+            "type": "array",
+            "title": "Detail"
           }
-        }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
       },
       "IsolationLevel": {
-        "title": "IsolationLevel",
+        "type": "string",
         "enum": [
           "process",
           "container",
           "gvisor",
           "microvm"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "IsolationLevel"
       },
       "OverBudgetAction": {
-        "title": "OverBudgetAction",
+        "type": "string",
         "enum": [
           "reject",
           "downgrade",
           "switch_cheaper_provider",
           "manual_approval"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "OverBudgetAction"
       },
       "PrewarmPayload": {
-        "title": "PrewarmPayload",
-        "required": [
-          "request"
-        ],
-        "type": "object",
         "properties": {
           "request": {
             "$ref": "#/components/schemas/SandboxRequest"
           },
           "count": {
-            "title": "Count",
             "type": "integer",
+            "title": "Count",
             "default": 2
           }
-        }
+        },
+        "type": "object",
+        "required": [
+          "request"
+        ],
+        "title": "PrewarmPayload"
       },
       "PrivacyZone": {
-        "title": "PrivacyZone",
+        "type": "string",
         "enum": [
           "local_only",
           "private_vpc",
           "public_cloud"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "PrivacyZone"
+      },
+      "ProfileCompilePayload": {
+        "properties": {
+          "provider_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Ids"
+          }
+        },
+        "type": "object",
+        "title": "ProfileCompilePayload"
+      },
+      "ProfileConformancePayload": {
+        "properties": {
+          "provider_id": {
+            "type": "string",
+            "title": "Provider Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id"
+        ],
+        "title": "ProfileConformancePayload"
+      },
+      "ProfileSpawnPayload": {
+        "properties": {
+          "overrides": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overrides"
+          }
+        },
+        "type": "object",
+        "title": "ProfileSpawnPayload"
       },
       "PutSecretPayload": {
-        "title": "PutSecretPayload",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id",
+            "default": "default"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          },
+          "ttl_sec": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ttl Sec"
+          }
+        },
+        "type": "object",
         "required": [
           "name",
           "value"
         ],
-        "type": "object",
-        "properties": {
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "value": {
-            "title": "Value",
-            "type": "string"
-          },
-          "project_id": {
-            "title": "Project Id",
-            "type": "string",
-            "default": "default"
-          },
-          "workspace_id": {
-            "title": "Workspace Id",
-            "type": "string"
-          },
-          "ttl_sec": {
-            "title": "Ttl Sec",
-            "type": "integer"
-          }
-        }
+        "title": "PutSecretPayload"
       },
       "RecordArtifactPayload": {
-        "title": "RecordArtifactPayload",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "remote_path": {
+            "type": "string",
+            "title": "Remote Path"
+          }
+        },
+        "type": "object",
         "required": [
           "name",
           "remote_path"
         ],
-        "type": "object",
-        "properties": {
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "remote_path": {
-            "title": "Remote Path",
-            "type": "string"
-          }
-        }
+        "title": "RecordArtifactPayload"
       },
       "RotateKeyPayload": {
-        "title": "RotateKeyPayload",
-        "type": "object",
         "properties": {
           "grace_period_sec": {
-            "title": "Grace Period Sec",
             "type": "integer",
+            "title": "Grace Period Sec",
             "default": 300
           }
-        }
+        },
+        "type": "object",
+        "title": "RotateKeyPayload"
       },
       "RoutingStrategy": {
-        "title": "RoutingStrategy",
+        "type": "string",
         "enum": [
           "balanced",
           "cost_first",
@@ -3555,178 +5901,271 @@
           "reliability_first",
           "local_first"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "RoutingStrategy"
       },
       "SandboxRequest": {
-        "title": "SandboxRequest",
-        "type": "object",
         "properties": {
           "workload": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorkloadProfile"
-              }
-            ],
+            "$ref": "#/components/schemas/WorkloadProfile",
             "default": "interactive_agent"
           },
           "routing_strategy": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/RoutingStrategy"
-              }
-            ],
+            "$ref": "#/components/schemas/RoutingStrategy",
             "default": "balanced"
           },
           "task_type": {
-            "$ref": "#/components/schemas/TaskType"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskType"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "project_id": {
-            "title": "Project Id",
             "type": "string",
+            "title": "Project Id",
             "default": "default"
           },
           "agent_id": {
-            "title": "Agent Id",
             "type": "string",
+            "title": "Agent Id",
             "default": "default"
           },
           "vcpu": {
-            "title": "Vcpu",
+            "type": "integer",
             "maximum": 64.0,
             "minimum": 1.0,
-            "type": "integer",
+            "title": "Vcpu",
             "default": 2
           },
           "ram_gb": {
-            "title": "Ram Gb",
+            "type": "number",
             "maximum": 256.0,
             "minimum": 0.5,
-            "type": "number",
+            "title": "Ram Gb",
             "default": 4.0
           },
           "gpu": {
-            "title": "Gpu",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu"
           },
           "image": {
-            "title": "Image",
             "type": "string",
+            "title": "Image",
             "default": "python:3.12-slim"
           },
           "os": {
-            "title": "Os",
             "type": "string",
+            "title": "Os",
             "default": "linux"
           },
           "timeout_sec": {
-            "title": "Timeout Sec",
+            "type": "integer",
             "maximum": 86400.0,
             "minimum": 10.0,
-            "type": "integer",
+            "title": "Timeout Sec",
             "default": 600
           },
           "min_isolation": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/IsolationLevel"
-              }
-            ],
+            "$ref": "#/components/schemas/IsolationLevel",
             "default": "process"
           },
           "privacy_zone": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/PrivacyZone"
-              }
-            ],
+            "$ref": "#/components/schemas/PrivacyZone",
             "default": "public_cloud"
           },
           "untrusted_code": {
-            "title": "Untrusted Code",
             "type": "boolean",
+            "title": "Untrusted Code",
             "default": false
           },
           "workspace_id": {
-            "title": "Workspace Id",
             "type": "string",
+            "title": "Workspace Id",
             "default": "default"
           },
           "template_version": {
-            "title": "Template Version",
             "type": "string",
+            "title": "Template Version",
             "default": "v1"
           },
           "network_policy_version": {
-            "title": "Network Policy Version",
             "type": "string",
+            "title": "Network Policy Version",
             "default": "default"
           },
           "required_capabilities": {
-            "title": "Required Capabilities",
-            "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "type": "array",
+            "title": "Required Capabilities"
           },
           "prefer_self_hosted": {
-            "title": "Prefer Self Hosted",
             "type": "boolean",
+            "title": "Prefer Self Hosted",
             "default": true
           },
           "use_free_tier_first": {
-            "title": "Use Free Tier First",
             "type": "boolean",
+            "title": "Use Free Tier First",
             "default": true
           },
           "max_cost_usd": {
-            "title": "Max Cost Usd",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Usd"
           },
           "allow_providers": {
-            "title": "Allow Providers",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Providers"
           },
           "deny_providers": {
-            "title": "Deny Providers",
-            "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "type": "array",
+            "title": "Deny Providers"
           },
           "env_vars": {
-            "title": "Env Vars",
-            "type": "object",
             "additionalProperties": {
               "type": "string"
-            }
+            },
+            "type": "object",
+            "title": "Env Vars"
           },
           "secret_refs": {
-            "title": "Secret Refs",
-            "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "type": "array",
+            "title": "Secret Refs"
           },
           "files": {
-            "title": "Files",
-            "type": "object",
             "additionalProperties": {
               "type": "string"
-            }
+            },
+            "type": "object",
+            "title": "Files"
           },
           "metadata": {
-            "title": "Metadata",
-            "type": "object"
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metadata"
+          },
+          "max_startup_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Startup Latency Ms"
+          },
+          "min_reliability": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Reliability"
+          },
+          "expected_duration_sec": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Duration Sec"
+          },
+          "require_filesystem_persistence": {
+            "type": "boolean",
+            "title": "Require Filesystem Persistence",
+            "default": false
+          },
+          "require_memory_preserving_resume": {
+            "type": "boolean",
+            "title": "Require Memory Preserving Resume",
+            "default": false
+          },
+          "require_snapshot_memory": {
+            "type": "boolean",
+            "title": "Require Snapshot Memory",
+            "default": false
+          },
+          "require_measured_capabilities": {
+            "type": "boolean",
+            "title": "Require Measured Capabilities",
+            "default": false
+          },
+          "required_failure_recovery": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Failure Recovery"
+          },
+          "required_regions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Regions"
           }
         },
-        "description": "Pydantic v1 / v2 compatible BaseModel."
+        "type": "object",
+        "title": "SandboxRequest"
       },
       "SandboxState": {
-        "title": "SandboxState",
+        "type": "string",
         "enum": [
           "pending",
           "running",
@@ -3734,74 +6173,135 @@
           "terminated",
           "failed"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "SandboxState"
       },
       "SetBudgetPayload": {
-        "title": "SetBudgetPayload",
-        "type": "object",
         "properties": {
           "project_id": {
-            "title": "Project Id",
             "type": "string",
+            "title": "Project Id",
             "default": "*"
           },
           "agent_id": {
-            "title": "Agent Id",
             "type": "string",
+            "title": "Agent Id",
             "default": "*"
           },
           "provider_id": {
-            "title": "Provider Id",
             "type": "string",
+            "title": "Provider Id",
             "default": "*"
           },
           "daily_limit_usd": {
-            "title": "Daily Limit Usd",
-            "type": "number"
-          },
-          "monthly_limit_usd": {
-            "title": "Monthly Limit Usd",
-            "type": "number"
-          },
-          "max_concurrent": {
-            "title": "Max Concurrent",
-            "type": "integer"
-          },
-          "max_duration_sec": {
-            "title": "Max Duration Sec",
-            "type": "integer"
-          },
-          "max_gpu_hours_daily": {
-            "title": "Max Gpu Hours Daily",
-            "type": "number"
-          },
-          "max_daily_tasks": {
-            "title": "Max Daily Tasks",
-            "type": "integer"
-          },
-          "over_budget_action": {
-            "allOf": [
+            "anyOf": [
               {
-                "$ref": "#/components/schemas/OverBudgetAction"
+                "type": "number"
+              },
+              {
+                "type": "null"
               }
             ],
+            "title": "Daily Limit Usd"
+          },
+          "monthly_limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Limit Usd"
+          },
+          "max_concurrent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent"
+          },
+          "max_duration_sec": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Duration Sec"
+          },
+          "max_gpu_hours_daily": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Gpu Hours Daily"
+          },
+          "max_daily_tasks": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Daily Tasks"
+          },
+          "over_budget_action": {
+            "$ref": "#/components/schemas/OverBudgetAction",
             "default": "reject"
           }
-        }
+        },
+        "type": "object",
+        "title": "SetBudgetPayload"
+      },
+      "ShadowRoutePayload": {
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/SandboxRequest"
+          },
+          "actual_provider_id": {
+            "type": "string",
+            "title": "Actual Provider Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request",
+          "actual_provider_id"
+        ],
+        "title": "ShadowRoutePayload"
       },
       "SnapshotPayload": {
-        "title": "SnapshotPayload",
-        "type": "object",
         "properties": {
           "name": {
-            "title": "Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           }
-        }
+        },
+        "type": "object",
+        "title": "SnapshotPayload"
       },
       "TaskStatus": {
-        "title": "TaskStatus",
+        "type": "string",
         "enum": [
           "queued",
           "claimed",
@@ -3813,11 +6313,10 @@
           "retry_exhausted",
           "retry_wait"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "TaskStatus"
       },
       "TaskType": {
-        "title": "TaskType",
+        "type": "string",
         "enum": [
           "lightweight_script",
           "interactive_agent",
@@ -3825,50 +6324,109 @@
           "heavy_gpu_inference",
           "untrusted_code_eval"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "TaskType"
+      },
+      "TenantPolicyRule": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "default": "v1"
+          },
+          "max_vcpu": {
+            "type": "integer",
+            "title": "Max Vcpu",
+            "default": 16
+          },
+          "max_ram_gb": {
+            "type": "number",
+            "title": "Max Ram Gb",
+            "default": 64.0
+          },
+          "max_timeout_sec": {
+            "type": "integer",
+            "title": "Max Timeout Sec",
+            "default": 14400
+          },
+          "max_cost_per_request_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Per Request Usd"
+          },
+          "require_pinned_image_digest": {
+            "type": "boolean",
+            "title": "Require Pinned Image Digest",
+            "default": false
+          },
+          "default_egress": {
+            "$ref": "#/components/schemas/EgressPolicy"
+          },
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Providers"
+          },
+          "denied_providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Denied Providers"
+          }
+        },
+        "type": "object",
+        "title": "TenantPolicyRule"
       },
       "UsageImportPayload": {
-        "title": "UsageImportPayload",
-        "type": "object",
         "properties": {
           "adapter_format": {
-            "title": "Adapter Format",
             "type": "string",
+            "title": "Adapter Format",
             "default": "e2b"
           },
           "record_kind": {
-            "title": "Record Kind",
             "type": "string",
+            "title": "Record Kind",
             "default": "provider_reported"
           },
           "payload": {
             "title": "Payload"
           },
           "tolerance_usd": {
-            "title": "Tolerance Usd",
             "type": "number",
+            "title": "Tolerance Usd",
             "default": 0.005
           },
           "tolerance_pct": {
-            "title": "Tolerance Pct",
             "type": "number",
+            "title": "Tolerance Pct",
             "default": 0.05
           }
-        }
+        },
+        "type": "object",
+        "required": [
+          "payload"
+        ],
+        "title": "UsageImportPayload"
       },
       "ValidationError": {
-        "title": "ValidationError",
-        "required": [
-          "loc",
-          "msg",
-          "type"
-        ],
-        "type": "object",
         "properties": {
           "loc": {
-            "title": "Location",
-            "type": "array",
             "items": {
               "anyOf": [
                 {
@@ -3878,28 +6436,43 @@
                   "type": "integer"
                 }
               ]
-            }
+            },
+            "type": "array",
+            "title": "Location"
           },
           "msg": {
-            "title": "Message",
-            "type": "string"
+            "type": "string",
+            "title": "Message"
           },
           "type": {
-            "title": "Error Type",
-            "type": "string"
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
           }
-        }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
       },
       "WorkloadProfile": {
-        "title": "WorkloadProfile",
+        "type": "string",
         "enum": [
           "interactive_agent",
           "ci_build",
           "heavy_compute",
           "cost_optimized"
         ],
-        "type": "string",
-        "description": "An enumeration."
+        "title": "WorkloadProfile"
       }
     }
   }

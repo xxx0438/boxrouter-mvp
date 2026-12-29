@@ -68,6 +68,40 @@ If the Docker CLI or daemon is unavailable, `docker_local` is reported unhealthy
 is not selected by the router. Cloud providers without API keys only run locally when
 simulation is explicitly enabled (`--simulate-cloud` / `allow_simulated_cloud=True`).
 
+## Capability-aware routing
+
+BoxRouter keeps provider differences visible: isolation, filesystem persistence, what
+survives pause/resume and snapshots, GPU, OS and resource limits, billing basis, and
+failure recovery. Facts and their sources are in `boxrouter/provider_capabilities.yaml`
+and `docs/PROVIDER_CAPABILITY_SOURCES.md`. Cloud facts are declared by those sources, not
+measured by BoxRouter.
+
+The router first removes every provider that misses a hard requirement, then picks the
+lowest estimated total cost (`latency_first`, `reliability_first` and `local_first`
+reorder only the providers that passed). Requirements include `max_startup_latency_ms`,
+`min_reliability`, `max_cost_usd`, `expected_duration_sec`, `required_regions`, `os`,
+`require_filesystem_persistence`, `require_memory_preserving_resume`,
+`require_snapshot_memory`, `require_measured_capabilities` and
+`required_failure_recovery`. They are accepted by the REST API, environment profiles,
+the MCP tools `explain_route` and `run_in_sandbox`, and `boxrouter route`
+(see `boxrouter route --help`).
+
+To inspect the differences, call MCP `list_providers` with `include_differences: true`,
+run `boxrouter providers --differences`, or read `execution_differences` in
+`GET /v1/providers`. What a provider offers natively is reported separately from what
+BoxRouter's adapter supports.
+
+- Environment profiles: `/v1/profiles` (compile, spawn, conformance).
+- Shadow routing: `POST /v1/route/shadow` compares estimates and runs nothing.
+- Tenant-supplied provider credentials: `/v1/byok/credentials`.
+- Under restricted egress (`deny_all`, the default, or `allowlist`), REST and MCP
+  callers are treated as untrusted code, including batch plans and profile compile.
+  No bundled adapter enforces egress, so execution is rejected and plans or compile reports find no eligible provider. For local
+  experiments an operator can set a tenant's egress policy to `unrestricted`.
+- Live cloud execution needs provider credentials and the matching SDK extra. The
+  adapters' SDK calls were checked against the signatures of e2b 2.68, daytona-sdk 0.244
+  and modal 1.7, but have not been run against live provider accounts.
+
 ## v0.9 — FinOps & Intelligent Routing
 
 - **5-Tier Cost Separation**: Explicitly separates `estimated_cost`, `runtime_calculated_cost`, `provider_reported_cost`, `invoiced_cost`, and `self_hosted_tco` (with documented hardware depreciation/power/utilization assumptions).

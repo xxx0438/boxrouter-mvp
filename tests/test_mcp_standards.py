@@ -370,6 +370,11 @@ class TestMcpStandards(unittest.TestCase):
         self.assertEqual(timeout_resp["result"]["structuredContent"]["exit_code"], 124)
 
     def test_plan_batch_optimization_multi_group_and_structured_content(self) -> None:
+        # Under restricted egress MCP batch plans are untrusted (same as REST), so
+        # this allocation test uses an operator-configured unrestricted policy.
+        self.router.policy.set_tenant_policy(
+            "default", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
         with patch.dict(os.environ, {"E2B_API_KEY": "live_test_key"}):
             resp = self.mcp.handle_request({
                 "jsonrpc": "2.0",

@@ -27,6 +27,8 @@ ARTIFACT_LIMITATIONS: Tuple[str, ...] = (
     "Stored outputs exist only for durable batch job tasks (tasks table) and stateful session executions "
     "(session_executions table). Stored stdout is truncated to 8000 characters and stderr to 4000 characters.",
     "Session artifacts record metadata only (name, remote path, size, sha256); file contents are not stored.",
+    "Exec audit entries, exit codes recorded in the audit trail, and termination reasons are not returned here; "
+    "use get_route_audit for the audit trail and get_sandbox for the sandbox's current state.",
 )
 
 
@@ -125,48 +127,6 @@ def _count_job_events(store: Any, job_id: str, tenant_id: str) -> int:
     return int(row["n"])
 
 
-def _route_summary(route: Any) -> Optional[Dict[str, Any]]:
-    if route is None:
-        return None
-    data = route.model_dump(mode="json")
-    rejected = []
-    for cand in data.get("candidates") or []:
-        reasons = cand.get("rejection_reasons") or []
-        if reasons:
-            rejected.append({"provider_id": cand.get("provider_id"), "rejection_reasons": reasons})
-    return _clean(
-        {
-            "selected_provider": data.get("selected_provider"),
-            "strategy": data.get("strategy"),
-            "selection_rule": data.get("selection_rule"),
-            "fallback_chain": data.get("fallback_chain"),
-            "burst_triggered": data.get("burst_triggered"),
-            "burst_reason": data.get("burst_reason"),
-            "explanation": data.get("explanation"),
-            "decided_at": data.get("decided_at"),
-            "rejected_candidates": rejected,
-            "excluded": data.get("excluded"),
-        }
-    )
-
-
-def _exit_info(events: List[Dict[str, Any]]) -> Dict[str, Any]:
-    execs = [e for e in events if e["action"] == "exec"]
-    term = [e for e in events if e["action"] == "terminate"]
-    last = execs[-1] if execs else None
-    last_details = (last or {}).get("details") or {}
-    term_details = (term[-1].get("details") or {}) if term else {}
-    return {
-        "exec_count": len(execs),
-        "last_exit_code": last_details.get("exit_code") if last else None,
-        "last_exec_status": last.get("status") if last else None,
-        "last_exec_at": last.get("timestamp") if last else None,
-        "last_exec_duration_ms": last.get("latency_ms") if last else None,
-        "termination_reason": term_details.get("reason") if term else None,
-        "note": "Exit codes come from persisted exec audit events. stdout and stderr of run_in_sandbox are not stored.",
-    }
-
-
 def _sandbox_view(rec: Any, events: List[Dict[str, Any]], detailed: bool) -> Dict[str, Any]:
     meta = dict(rec.metadata or {})
     out: Dict[str, Any] = {
@@ -183,7 +143,6 @@ def _sandbox_view(rec: Any, events: List[Dict[str, Any]], detailed: bool) -> Dic
         "terminated_at": _iso(rec.terminated_at),
         "untrusted_code": meta.get("boxrouter_untrusted_code"),
         "task_type": meta.get("boxrouter_task_type"),
-        "route_summary": _route_summary(rec.route_decision),
     }
     if detailed:
         out.update(
@@ -201,7 +160,6 @@ def _sandbox_view(rec: Any, events: List[Dict[str, Any]], detailed: bool) -> Dic
                 "uses_free_tier": rec.uses_free_tier,
                 "egress_blocked": bool(meta.get("boxrouter_egress_blocked", False)),
                 "metadata": _clean(meta),
-                "exit_info": _exit_info(events),
             }
         )
     return out
@@ -211,8 +169,9 @@ def get_sandbox(store: Any, tenant_id: str, sandbox_id: str) -> Dict[str, Any]:
     rec = store.get_sandbox(sandbox_id, tenant_id=tenant_id)
     if rec is None:
         raise InspectionNotFound(f"Sandbox not found: {sandbox_id}")
-    events = _sandbox_events(store, sandbox_id, tenant_id, MAX_AUDIT_LIMIT * 5)
-    return _sandbox_view(rec, events, detailed=True)
+    # Current state only: route decisions and exec/terminate events belong to
+    # get_route_audit, stored outputs belong to get_run_artifacts.
+    return _sandbox_view(rec, [], detailed=True)
 
 
 def list_sandboxes(
@@ -388,19 +347,8 @@ def get_run_artifacts(
     session_ids = _sessions_for_sandbox(store, tenant_id, sandbox_id) if sandbox_id is not None else []
     execs = _session_executions(store, tenant_id, session_ids)
     artifacts = _session_artifacts(store, tenant_id, session_ids)
-    exec_audit: List[Dict[str, Any]] = []
-    if sandbox_id is not None and sandbox_found:
-        exec_audit = [
-            {
-                "timestamp": e["timestamp"],
-                "status": e["status"],
-                "command": (e.get("details") or {}).get("command"),
-                "exit_code": (e.get("details") or {}).get("exit_code"),
-                "duration_ms": e.get("latency_ms"),
-            }
-            for e in _sandbox_events(store, sandbox_id, tenant_id, MAX_AUDIT_LIMIT * 5)
-            if e["action"] == "exec"
-        ]
+    # Outputs only. Exec audit entries (command snippet, exit code, duration) are
+    # part of the audit trail and are returned only by get_route_audit.
     has_outputs = bool(tasks or execs)
     return {
         "tenant_id": tenant_id,
@@ -412,7 +360,6 @@ def get_run_artifacts(
         "session_ids": session_ids,
         "session_executions": execs,
         "session_artifacts": artifacts,
-        "exec_audit": exec_audit,
         "file_contents_stored": False,
         "limitations": list(ARTIFACT_LIMITATIONS),
     }

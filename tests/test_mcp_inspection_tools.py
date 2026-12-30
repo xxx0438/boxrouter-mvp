@@ -84,16 +84,20 @@ class InspectionToolsTest(unittest.TestCase):
         self.assertEqual(n_events, len(self.router.store.list_audit_events(sandbox_id=sid, limit=1000)))
 
     # --- get_sandbox -----------------------------------------------------
-    def test_get_sandbox_returns_status_route_and_exit_info(self):
+    def test_get_sandbox_returns_state_summary_only(self):
         sid = self.run_sandbox("key-a", "echo hi; exit 3")
         out = self.ok("key-a", "get_sandbox", {"sandbox_id": sid})
         self.assertEqual(out["sandbox_id"], sid)
         self.assertEqual(out["tenant_id"], "tenant_a")
         self.assertEqual(out["state"], "terminated")
         self.assertIsNotNone(out["terminated_at"])
-        self.assertEqual(out["route_summary"]["selected_provider"], out["provider_id"])
-        self.assertEqual(out["exit_info"]["last_exit_code"], 3)
-        self.assertEqual(out["exit_info"]["exec_count"], 1)
+        # Route decisions and exit info derived from audit events belong to get_route_audit.
+        self.assertNotIn("route_summary", out)
+        self.assertNotIn("exit_info", out)
+        audit = self.ok("key-a", "get_route_audit", {"sandbox_id": sid})
+        self.assertEqual(audit["route_decision"]["selected_provider"], out["provider_id"])
+        execs = [e for e in audit["audit_events"] if e["action"] == "exec"]
+        self.assertEqual(execs[-1]["details"]["exit_code"], 3)
 
     def test_get_sandbox_not_found(self):
         self.assertIn("not found", self.err("key-a", "get_sandbox", {"sandbox_id": "sbx_missing"}))
@@ -168,7 +172,8 @@ class InspectionToolsTest(unittest.TestCase):
         self.assertEqual(out["task_outputs"], [])
         self.assertEqual(out["session_executions"], [])
         self.assertFalse(out["file_contents_stored"])
-        self.assertEqual(out["exec_audit"][0]["exit_code"], 0)
+        # Exec audit entries belong to get_route_audit, not to stored outputs.
+        self.assertNotIn("exec_audit", out)
         self.assertNotIn("stored_nowhere", json.dumps(out["task_outputs"]))
         self.assertTrue(any("does not store" in s for s in out["limitations"]))
 

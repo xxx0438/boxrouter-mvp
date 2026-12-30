@@ -22,6 +22,7 @@ from boxrouter.models import (
     WorkloadProfile,
 )
 from boxrouter.router import describe_execution_differences
+from boxrouter.mcp_lifecycle import LIFECYCLE_TOOLS as _LIFECYCLE_TOOL_NAMES
 from boxrouter.mcp_inspection import (
     SANDBOX_STATES as _INSPECT_STATES,
     get_route_audit as _inspect_route_audit,
@@ -158,7 +159,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "explain_route",
         "title": "Explain Sandbox Route",
-        "description": ("Dry-run routing for one sandbox workload: ranks the configured sandbox providers and returns the provider that would be selected, fallback order, per-candidate scores, estimated costs, and rejection reasons, without creating a sandbox or running anything. Use it to preview or explain a routing decision, compare cost or latency across providers, or see why providers were excluded before calling run_in_sandbox. Do not use it to execute code (use run_in_sandbox), to split many invocations across providers (use plan_batch_optimization), or to list provider inventory without ranking (use list_providers). To see the route decision stored for a sandbox that already ran, use get_route_audit. Read-only and deterministic for unchanged provider state: it starts no sandbox and runs no command. All parameters are optional. Returns selected_provider (null when no provider is eligible), fallback_chain, candidates with scores and rejection_reasons, excluded, and a text explanation. Invalid enum values or out-of-range numbers return an error. Commands are treated as untrusted by default; under restricted tenant egress (deny_all or allowlist) providers that do not declare egress-policy enforcement are rejected. BoxRouter's separate egress check endpoint is advisory and does not block live network traffic."),
+        "description": ("Dry-run routing for one sandbox workload: ranks the configured sandbox providers and returns the provider that would be selected, fallback order, per-candidate scores, estimated costs, and rejection reasons, without creating a sandbox or running anything. Use it to preview or explain a routing decision, compare cost or latency across providers, or see why providers were excluded before calling run_in_sandbox. Do not use it to execute code (use run_in_sandbox), to split many invocations across providers (use plan_batch_optimization), or to list provider inventory without ranking (use list_providers). To see the route decision stored for a sandbox that already ran, use get_route_audit. To execute a planned batch, use submit_batch_job. Read-only and deterministic for unchanged provider state: it starts no sandbox and runs no command. All parameters are optional. Returns selected_provider (null when no provider is eligible), fallback_chain, candidates with scores and rejection_reasons, excluded, and a text explanation. Invalid enum values or out-of-range numbers return an error. Commands are treated as untrusted by default; under restricted tenant egress (deny_all or allowlist) providers that do not declare egress-policy enforcement are rejected. BoxRouter's separate egress check endpoint is advisory and does not block live network traffic."),
         "annotations": {
             "title": "Explain Sandbox Route",
             "readOnlyHint": True,
@@ -288,7 +289,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "plan_batch_optimization",
         "title": "Plan Batch Optimization",
-        "description": ('Plan, without running anything, how to split a batch of sandbox invocations across providers: returns shards with the assigned provider, invocation mode, sandbox count, right-sized vCPU/RAM, and estimated cost compared with a single-provider baseline. Use it for large-volume or mixed-task batches when deciding where and how to run them. Do not use it to execute commands (use run_in_sandbox), to rank providers for one workload (use explain_route), or to list providers (use list_providers). To see the stored plan and task providers of a submitted batch job, use get_route_audit with job_id. Read-only planning: it creates no sandboxes and changes no provider state. Pass groups for mixed-task batches, or top-level count (default 50) and task_type for a single group. Returns shards, unallocated_calls, total_sandboxes_needed, optimized and naive costs, estimated savings, and notes; calls that no eligible provider can take are counted in unallocated_calls. Under restricted tenant egress (deny_all or allowlist) the batch is treated as untrusted code, so only providers that declare egress-policy enforcement are planned.'),
+        "description": ('Plan, without running anything, how to split a batch of sandbox invocations across providers: returns shards with the assigned provider, invocation mode, sandbox count, right-sized vCPU/RAM, and estimated cost compared with a single-provider baseline. Use it for large-volume or mixed-task batches when deciding where and how to run them. Do not use it to execute commands (use run_in_sandbox for one command, or submit_batch_job to execute a batch as a durable job), to rank providers for one workload (use explain_route), or to list providers (use list_providers). To see the stored plan and task providers of a submitted batch job, use get_route_audit with job_id. Read-only planning: it creates no sandboxes and changes no provider state. Pass groups for mixed-task batches, or top-level count (default 50) and task_type for a single group. Returns shards, unallocated_calls, total_sandboxes_needed, optimized and naive costs, estimated savings, and notes; calls that no eligible provider can take are counted in unallocated_calls. Under restricted tenant egress (deny_all or allowlist) the batch is treated as untrusted code, so only providers that declare egress-policy enforcement are planned.'),
         "annotations": {
             "title": "Plan Batch Optimization",
             "readOnlyHint": True,
@@ -453,7 +454,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "run_in_sandbox",
         "title": "Run Command in Sandbox",
-        "description": ('Create an ephemeral sandbox on the provider chosen by BoxRouter routing, optionally upload text files, run one shell command, optionally read back files, then terminate the sandbox. Use it when code actually needs to run in an isolated sandbox. Do not use it to preview routing or cost (use explain_route), to plan many invocations (use plan_batch_optimization), or to inspect providers (use list_providers). To look up a finished run afterwards, use get_sandbox with the returned sandbox_id, or get_route_audit to see why its provider was chosen; get_run_artifacts only returns outputs that were stored, and this tool does not store its stdout, stderr, or returned files. Not read-only and not idempotent: every call creates a new sandbox, the command can modify or delete files inside it and reach the network if the sandbox has egress, and the sandbox and its files are destroyed on termination, so request needed outputs in return_files. Requires command. Returns provider_id, sandbox_id, exit_code, stdout, stderr, duration_ms, and returned_files (each file up to 1 MiB, otherwise an error entry). Fails with an error if command is empty, arguments are invalid, no provider is eligible, or the command exceeds timeout_sec (default 120 seconds). Commands are treated as untrusted by default. Under restricted tenant egress (deny_all or allowlist), untrusted_code=false is ignored, and the call is rejected if no eligible provider declares egress-policy enforcement.'),
+        "description": ('Create an ephemeral sandbox on the provider chosen by BoxRouter routing, optionally upload text files, run one shell command, optionally read back files, then terminate the sandbox. Use it when code actually needs to run in an isolated sandbox. Do not use it to preview routing or cost (use explain_route), to plan many invocations (use plan_batch_optimization), or to inspect providers (use list_providers). For several commands that must share files in one sandbox, use create_session and exec_in_session; to execute many invocations as a durable job, use submit_batch_job. To look up a finished run afterwards, use get_sandbox with the returned sandbox_id for its current state, or get_route_audit to see why its provider was chosen and its exec and terminate audit events; get_run_artifacts only returns outputs that were stored, and this tool does not store its stdout, stderr, or returned files. Not read-only and not idempotent: every call creates a new sandbox, the command can modify or delete files inside it and reach the network if the sandbox has egress, and the sandbox and its files are destroyed on termination, so request needed outputs in return_files. Requires command. Returns provider_id, sandbox_id, exit_code, stdout, stderr, duration_ms, and returned_files (each file up to 1 MiB, otherwise an error entry). Fails with an error if command is empty, arguments are invalid, no provider is eligible, or the command exceeds timeout_sec (default 120 seconds). Commands are treated as untrusted by default. Under restricted tenant egress (deny_all or allowlist), untrusted_code=false is ignored, and the call is rejected if no eligible provider declares egress-policy enforcement.'),
         "annotations": {
             "title": "Run Command in Sandbox",
             "readOnlyHint": False,
@@ -574,7 +575,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "get_sandbox",
         "title": "Get Sandbox Status",
-        "description": ("Look up one persisted sandbox by sandbox_id and return its status and metadata: provider, state (pending, running, paused, terminated, failed), resources, image, isolation, timestamps, cost, untrusted-code flag, a summary of the route decision that placed it, and exit info taken from persisted exec and terminate audit events. Use it after run_in_sandbox returns a sandbox_id to check what happened to that sandbox, or to inspect a sandbox created through the REST API or scheduler. Do not use it to list sandboxes (use list_sandboxes), to see stored command output or files (use get_run_artifacts), to see the full route decision and audit trail (use get_route_audit), or to run code (use run_in_sandbox). Read-only with no side effects: it reads the control-plane database only, contacts no provider, and does not change the sandbox. Requires sandbox_id. Returns the sandbox record with route_summary and exit_info. A sandbox_id that does not exist, or that belongs to another tenant, returns a not-found error. Non-admin API keys only see their own tenant; passing another tenant_id is rejected. Secret values are redacted."),
+        "description": ("Look up one persisted sandbox by sandbox_id and return its current state summary: provider, state (pending, running, paused, terminated, failed), resources, image, isolation, timestamps, cost, and untrusted-code flag. This tool owns sandbox state only: it does not return the route decision, audit events, exit codes, or command output. Use it after run_in_sandbox, create_session, or submit_batch_job to check whether a sandbox is still running, or to inspect a sandbox created through the REST API or scheduler. Do not use it to list sandboxes (use list_sandboxes), to see stored command output (use get_run_artifacts, which owns stored outputs), to see why a provider was chosen or the exec and terminate audit events and their exit codes (use get_route_audit, which owns the route decision and audit trail), to stop a running sandbox (use terminate_sandbox), or to run code (use run_in_sandbox). Read-only with no side effects: it reads the control-plane database only, contacts no provider, and does not change the sandbox. Requires sandbox_id. Returns the sandbox state record. A sandbox_id that does not exist, or that belongs to another tenant, returns a not-found error. Non-admin API keys only see their own tenant; passing another tenant_id is rejected. Secret values are redacted."),
         "annotations": {
             "title": "Get Sandbox Status",
             "readOnlyHint": True,
@@ -600,17 +601,15 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "state": {"type": "string", "enum": list(_INSPECT_STATES)},
                 "created_at": {"type": ["string", "null"]},
                 "terminated_at": {"type": ["string", "null"]},
-                "route_summary": {"type": ["object", "null"]},
-                "exit_info": {"type": "object"},
                 "metadata": {"type": "object"},
             },
-            "required": ["sandbox_id", "tenant_id", "provider_id", "state", "route_summary", "exit_info"],
+            "required": ["sandbox_id", "tenant_id", "provider_id", "state"],
         },
     },
     {
         "name": "list_sandboxes",
         "title": "List Recent Sandboxes",
-        "description": ("List the caller tenant's persisted sandboxes, newest first, with optional status and provider filters and offset pagination. Each entry includes sandbox_id, provider, state, timestamps, and a short route summary. Use it to find a sandbox_id when you do not have one, to review recent runs, or to see which sandboxes are still running. Do not use it to inspect one sandbox in detail (use get_sandbox), to list sandbox providers (use list_providers), or to run code (use run_in_sandbox). Read-only with no side effects: it reads the control-plane database only and contacts no provider. All parameters are optional. Returns sandboxes, count, total (matching rows for the tenant), limit, offset, next_offset (null on the last page), and has_more. Invalid status, limit, or offset values return an error. Non-admin API keys only see their own tenant; passing another tenant_id is rejected."),
+        "description": ("List the caller tenant's persisted sandboxes, newest first, with optional status and provider filters and offset pagination. Each entry includes sandbox_id, provider, state, and timestamps (state summary only; route decisions are in get_route_audit). Use it to find a sandbox_id when you do not have one, to review recent runs, or to see which sandboxes are still running and could be stopped with terminate_sandbox. Do not use it to inspect one sandbox in detail (use get_sandbox), to list sandbox providers (use list_providers), or to run code (use run_in_sandbox). Read-only with no side effects: it reads the control-plane database only and contacts no provider. All parameters are optional. Returns sandboxes, count, total (matching rows for the tenant), limit, offset, next_offset (null on the last page), and has_more. Invalid status, limit, or offset values return an error. Non-admin API keys only see their own tenant; passing another tenant_id is rejected."),
         "annotations": {
             "title": "List Recent Sandboxes",
             "readOnlyHint": True,
@@ -647,7 +646,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "get_run_artifacts",
         "title": "Get Stored Run Outputs",
-        "description": ("Return outputs that BoxRouter persisted for a past run, looked up by sandbox_id, job_id, or both: durable batch job task results (status, exit_code, stdout, stderr), stateful session executions (command, exit_code, stdout, stderr), session artifact metadata (name, path, size, sha256), and exec audit entries (command snippet, exit_code, duration). Use it to review results of a finished batch job or session after the fact. Do not use it to fetch files produced by run_in_sandbox: that tool returns stdout, stderr and return_files directly and stores none of them, and it destroys the sandbox afterwards, so those files cannot be recovered later. Do not use it for sandbox status (use get_sandbox) or routing reasons (use get_route_audit). Read-only with no side effects: it reads stored records only and never contacts a provider or reads files from a sandbox. Provide sandbox_id or job_id. Returns task_outputs, session_executions, session_artifacts, exec_audit, stored_outputs_available, and limitations describing what is not stored; when nothing was stored the lists are empty rather than filled with guessed data. An unknown sandbox_id or job_id, or one belonging to another tenant, returns a not-found error. Non-admin API keys only see their own tenant. Stored output is redacted."),
+        "description": ("Return outputs that BoxRouter persisted for a past run, looked up by sandbox_id, job_id, or both: durable batch job task results (status, exit_code, stdout, stderr), stateful session executions (command, exit_code, stdout, stderr), and session artifact metadata (name, path, size, sha256). This tool owns stored outputs only: it does not return audit events, route decisions, or sandbox state. Use it to review results of a finished or running batch job or session after the fact, for example a job submitted with submit_batch_job or commands run with exec_in_session. Do not use it to fetch files produced by run_in_sandbox: that tool returns stdout, stderr and return_files directly and stores none of them, and it destroys the sandbox afterwards, so those files cannot be recovered later. Do not use it for sandbox state (use get_sandbox) or for routing reasons, exec audit entries, exit codes from the audit trail, or termination reasons (use get_route_audit, which owns the audit trail). Read-only with no side effects: it reads stored records only and never contacts a provider or reads files from a sandbox. Provide sandbox_id or job_id. Returns task_outputs, session_executions, session_artifacts, stored_outputs_available, and limitations describing what is not stored; when nothing was stored the lists are empty rather than filled with guessed data. An unknown sandbox_id or job_id, or one belonging to another tenant, returns a not-found error. Non-admin API keys only see their own tenant. Stored output is redacted."),
         "annotations": {
             "title": "Get Stored Run Outputs",
             "readOnlyHint": True,
@@ -674,17 +673,16 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "task_outputs": {"type": "array", "items": {"type": "object"}},
                 "session_executions": {"type": "array", "items": {"type": "object"}},
                 "session_artifacts": {"type": "array", "items": {"type": "object"}},
-                "exec_audit": {"type": "array", "items": {"type": "object"}},
                 "file_contents_stored": {"type": "boolean"},
                 "limitations": {"type": "array", "items": {"type": "string"}},
             },
-            "required": ["tenant_id", "stored_outputs_available", "task_outputs", "session_executions", "session_artifacts", "exec_audit", "limitations"],
+            "required": ["tenant_id", "stored_outputs_available", "task_outputs", "session_executions", "session_artifacts", "limitations"],
         },
     },
     {
         "name": "get_route_audit",
         "title": "Get Route Decision Audit",
-        "description": ("Return the persisted routing record for one sandbox or one durable batch job: the stored route decision (selected provider, strategy, selection rule, fallback chain, candidate scores, rejection reasons, excluded providers, explanation) plus the audit events recorded for it in chronological order, such as spawn, spawn_failover, exec, policy_denied, egress_policy_refused, budget_rejected, and terminate. For a job it returns the stored batch plan, each task's provider and sandbox, and the route decision of each sandbox the job used. Use it after the fact to explain why a provider was chosen or rejected, or which policy or budget check denied a run. Do not use it to preview a future routing decision (use explain_route), to check sandbox status (use get_sandbox), or to change provider configuration (no MCP tool changes configuration). Read-only with no side effects: it reads the control-plane database only. Provide exactly one of sandbox_id or job_id. Returns route_decision, policy_events, audit_events, audit_total, and pagination fields next_offset and has_more. An unknown ID, or one belonging to another tenant, returns a not-found error. Non-admin API keys only see their own tenant. Audit details are redacted."),
+        "description": ("Return the persisted routing record for one sandbox or one durable batch job: the stored route decision (selected provider, strategy, selection rule, fallback chain, candidate scores, rejection reasons, excluded providers, explanation) plus the audit events recorded for it in chronological order, such as spawn, spawn_failover, exec (with exit code and duration), policy_denied, egress_policy_refused, budget_rejected, and terminate (with reason). This tool owns the route decision and the audit trail, including exec and terminate events and the exit codes they record. For a job it returns the stored batch plan, each task's provider and sandbox, and the route decision of each sandbox the job used. Use it after the fact to explain why a provider was chosen or rejected, or which policy or budget check denied a run. Do not use it to preview a future routing decision (use explain_route), to check a sandbox's current state (use get_sandbox, which owns state), to read stored stdout and stderr (use get_run_artifacts, which owns stored outputs), to check batch job progress counters (use get_job), or to change provider configuration (no MCP tool changes configuration). Read-only with no side effects: it reads the control-plane database only. Provide exactly one of sandbox_id or job_id. Returns route_decision, policy_events, audit_events, audit_total, and pagination fields next_offset and has_more. An unknown ID, or one belonging to another tenant, returns a not-found error. Non-admin API keys only see their own tenant. Audit details are redacted."),
         "annotations": {
             "title": "Get Route Decision Audit",
             "readOnlyHint": True,
@@ -721,6 +719,279 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
         },
     },
 ]
+
+
+_TENANT_PARAM = {"type": "string", "description": "Optional tenant ID to act as. Omit to use the tenant of the API key; non-admin API keys can only use their own tenant. Example: \"default\"."}
+
+_JOB_GROUP_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **_BATCH_GROUP_SCHEMA["properties"],
+        "commands": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "description": "Shell commands to run for this group, one per invocation, in order. If fewer commands than count are given, the last command is repeated; if omitted, each task runs a placeholder \"echo ok_...\" command. Example: [\"pytest -q\", \"pytest -q tests/unit\"].",
+        },
+    },
+    "required": ["count"],
+}
+
+_JOB_OUTPUT_PROPS: Dict[str, Any] = {
+    "tenant_id": {"type": "string"},
+    "job_id": {"type": "string"},
+    "status": {"type": "string"},
+    "total_tasks": {"type": "integer"},
+    "queued_tasks": {"type": "integer"},
+    "running_tasks": {"type": "integer"},
+    "succeeded_tasks": {"type": "integer"},
+    "failed_tasks": {"type": "integer"},
+    "cancelled_tasks": {"type": "integer"},
+}
+
+_SESSION_OUTPUT_PROPS: Dict[str, Any] = {
+    "tenant_id": {"type": "string"},
+    "session_id": {"type": "string"},
+    "workspace_id": {"type": "string"},
+    "provider_id": {"type": "string"},
+    "sandbox_id": {"type": ["string", "null"]},
+    "state": {"type": "string"},
+}
+
+LIFECYCLE_TOOLS_SCHEMA: List[Dict[str, Any]] = [
+    {
+        "name": "submit_batch_job",
+        "title": "Submit Durable Batch Job",
+        "description": ("Submit a batch of sandbox commands as a durable job that BoxRouter's scheduler executes in the background, and return its job_id immediately without waiting for the tasks to finish. Use it to actually run a batch after planning it with plan_batch_optimization, or to run many commands whose results you will collect later. Do not use it to run one command and get its output right away (use run_in_sandbox), to run several commands that must share files in one sandbox (use create_session and exec_in_session), or to plan a batch without running it (use plan_batch_optimization). Not read-only and not idempotent unless idempotency_key is given: it creates a durable job and queued tasks, reserves budget for them, and the tasks start sandboxes and run shell commands that can modify or delete files and reach the network if the sandbox has egress. Pass groups (each with count and optional commands), or tasks as a list of commands, or count for repeated placeholder tasks. The same tenant policy, policy engine and budgets as the REST API POST /v1/jobs apply. Returns job_id, status, task counts, estimated cost, and the planned shards with their providers. Check progress with get_job, read stored task stdout/stderr with get_run_artifacts, see the stored plan and audit trail with get_route_audit, and stop queued work with cancel_job. Errors: invalid arguments, a batch larger than 25000 tasks, budget exceeded, or no eligible provider. Tasks are treated as untrusted under restricted tenant egress (deny_all, the default, or allowlist), so submission is rejected when no eligible provider declares egress-policy enforcement. Tasks run while this MCP server process (or another BoxRouter worker using the same database) is running."),
+        "annotations": {
+            "title": "Submit Durable Batch Job",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "groups": {"type": "array", "minItems": 1, "items": _JOB_GROUP_SCHEMA, "description": "Task groups for the job, each with its own count, task_type, and optional commands. Use this for mixed-task batches. Provide groups, tasks, or count."},
+                "tasks": {"type": "array", "minItems": 1, "maxItems": 25000, "items": {"type": "string", "minLength": 1}, "description": "List of shell commands to run, one durable task per command. Shorthand for one group with count equal to the list length and these commands. Provide groups, tasks, or count. Example: [\"python a.py\", \"python b.py\"]."},
+                "count": {"type": "integer", "minimum": 1, "maximum": 25000, "description": "Number of tasks for the single-group shorthand when neither groups nor tasks is given, 1 to 25000. Without commands, each task runs a placeholder echo command."},
+                "commands": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Shell commands for the single-group shorthand (used with count or alone, in which case count defaults to the number of commands). Ignored when groups or tasks is provided."},
+                "task_type": {"type": "string", "enum": _TASK_TYPE_VALUES, "description": "Task category for the single-group shorthand and for tasks: lightweight_script, interactive_agent, ci_build_test, heavy_gpu_inference, or untrusted_code_eval. Default lightweight_script. Ignored when groups is provided."},
+                "avg_active_sec": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "Average active compute time per task for the single-group shorthand, in seconds, 1 to 86400. Default 5."},
+                "avg_idle_sec": {"type": "integer", "minimum": 0, "maximum": 86400, "description": "Average idle time per task for the single-group shorthand, in seconds, 0 to 86400. Default 0."},
+                "min_isolation": {"type": "string", "enum": _ISOLATION_VALUES, "description": "Optional minimum isolation for the single-group shorthand: process, container, gvisor, or microvm."},
+                "privacy_zone": {"type": "string", "enum": _PRIVACY_ZONE_VALUES, "description": "Privacy zone for the single-group shorthand: local_only, private_vpc, or public_cloud. Default public_cloud."},
+                "prefer_self_hosted": {"type": "boolean", "description": "If true, prefer eligible self-hosted providers over cloud providers. Default true."},
+                "use_free_tier_first": {"type": "boolean", "description": "If true, use eligible free-tier capacity before paid capacity. Default true."},
+                "max_total_cost_usd": {"type": "number", "minimum": 0, "description": "Optional ceiling on total estimated batch cost, in USD, >= 0. Omit for no ceiling. Example: 10."},
+                "idempotency_key": {"type": "string", "minLength": 1, "description": "Optional idempotency key. If a job with the same key was already submitted by this tenant, that existing job is returned instead of creating a new one. Example: \"nightly-eval-2026-12-30\"."},
+                "deadline_sec": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional job deadline in seconds from submission, 1 to 86400. Omit for no deadline."},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 10, "description": "Maximum retries per task, 0 to 10. Default 2."},
+                "tenant_id": _TENANT_PARAM,
+            },
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                **_JOB_OUTPUT_PROPS,
+                "estimated_cost_usd": {"type": "number"},
+                "shards": {"type": "array", "items": {"type": "object"}},
+                "unallocated_calls": {"type": "integer"},
+                "next_steps": {"type": "string"},
+            },
+            "required": ["tenant_id", "job_id", "status", "total_tasks", "shards"],
+        },
+    },
+    {
+        "name": "get_job",
+        "title": "Get Batch Job Progress",
+        "description": ("Return the current status and task progress counters of one durable batch job by job_id: status (queued, running, succeeded, failed, partial, cancelled), total, queued, running, succeeded, failed and cancelled task counts, estimated and measured cost, timestamps, and up to 100 tasks with their provider, sandbox_id and status. Use it to poll a job submitted with submit_batch_job until it finishes. Do not use it to read task stdout or stderr (use get_run_artifacts with job_id, which owns stored outputs), to see why providers were chosen or the job's audit events (use get_route_audit with job_id, which owns the route decision and audit trail), or to stop the job (use cancel_job). Read-only with no side effects: it reads the control-plane database only. Requires job_id. A job_id that does not exist, or that belongs to another tenant, returns a not-found error. Non-admin API keys only see their own tenant. Stored values are redacted."),
+        "annotations": {
+            "title": "Get Batch Job Progress",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "minLength": 1, "description": "Durable batch job ID returned by submit_batch_job or the REST API. Required. Example: \"job_1a2b3c4d5e6f\"."},
+                "tenant_id": _TENANT_PARAM,
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {**_JOB_OUTPUT_PROPS, "tasks": {"type": "array", "items": {"type": "object"}}, "tasks_truncated": {"type": "boolean"}},
+            "required": ["tenant_id", "job_id", "status", "total_tasks", "tasks"],
+        },
+    },
+    {
+        "name": "cancel_job",
+        "title": "Cancel Batch Job",
+        "description": ("Cancel a durable batch job by job_id: marks the job cancelled and cancels its queued, retry-waiting and claimed tasks, and releases the job's budget reservations. Use it to stop a job submitted with submit_batch_job that is no longer needed. Do not use it to stop one running sandbox (use terminate_sandbox), to close a session (use close_session), or to check progress (use get_job). Not read-only and destructive: cancelled tasks will not run, and a task that was already running may still finish on its sandbox. Idempotent for an already cancelled job: calling it again returns the cancelled job with already_cancelled=true. Requires job_id. Returns the job status and task counts after cancellation. A job_id that does not exist, or that belongs to another tenant, returns a not-found error. Non-admin API keys can only cancel their own tenant's jobs."),
+        "annotations": {
+            "title": "Cancel Batch Job",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "minLength": 1, "description": "Durable batch job ID to cancel. Required. Example: \"job_1a2b3c4d5e6f\"."},
+                "tenant_id": _TENANT_PARAM,
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {**_JOB_OUTPUT_PROPS, "already_cancelled": {"type": "boolean"}},
+            "required": ["tenant_id", "job_id", "status", "already_cancelled"],
+        },
+    },
+    {
+        "name": "create_session",
+        "title": "Create Stateful Session",
+        "description": ("Create a stateful agent session: routes and starts one sandbox that stays alive across calls, and returns session_id and sandbox_id. Commands run later with exec_in_session share that sandbox's files and state, unlike run_in_sandbox, which terminates its sandbox after one command. Use it when an agent needs to run several commands in the same environment over time. Do not use it to run one throwaway command (use run_in_sandbox), to run many independent commands as a durable job (use submit_batch_job), or to preview routing (use explain_route). Not read-only and not idempotent: every call starts a new sandbox (and a new workspace unless workspace_id is given), reserves capacity and budget, and the sandbox keeps running, and costing, until close_session or its idle or duration limit. The same tenant policy, policy engine, budgets and egress enforcement as REST POST /v1/sessions apply. All parameters are optional. Returns the session record with session_id, workspace_id, provider_id, sandbox_id and state. Sessions are untrusted by default; under restricted tenant egress (deny_all, the default, or allowlist) untrusted_code=false is ignored, and creation is rejected when no eligible provider declares egress-policy enforcement. Budget exceeded, policy denied, or no eligible provider returns an error."),
+        "annotations": {
+            "title": "Create Stateful Session",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {"type": "string", "minLength": 1, "description": "Existing workspace ID of this tenant to attach the session to. Omit to create a new workspace for the session. A workspace that does not exist, or belongs to another tenant, returns a not-found error. Example: \"ws_1a2b3c4d5e6f\"."},
+                "untrusted_code": {"type": "boolean", "default": True, "description": "Treat commands in this session as untrusted code. Default true (fail-closed). Under restricted tenant egress (deny_all or allowlist), false is ignored and the session stays untrusted; false is honored only when tenant egress is unrestricted."},
+                "task_type": {"type": "string", "enum": _TASK_TYPE_VALUES, "description": "Optional task category: lightweight_script, interactive_agent, ci_build_test, heavy_gpu_inference, or untrusted_code_eval. untrusted_code_eval always enforces the untrusted-code policy."},
+                "workload": {"type": "string", "enum": _WORKLOAD_VALUES, "description": "Workload profile that sets routing weights: interactive_agent, ci_build, heavy_compute, or cost_optimized. Default interactive_agent."},
+                "routing_strategy": {"type": "string", "enum": _ROUTING_STRATEGY_VALUES, "description": "How eligible providers are ranked: balanced, cost_first, latency_first, reliability_first, or local_first. Default balanced."},
+                "vcpu": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Requested vCPUs, 1 to 64. Default 2."},
+                "ram_gb": {"type": "number", "minimum": 0.5, "maximum": 256.0, "description": "Requested RAM in GB, 0.5 to 256. Default 4.0."},
+                "gpu": {"type": "string", "description": "Optional GPU model the session needs. Omit when no GPU is needed. Example: \"A100\"."},
+                "min_isolation": {"type": "string", "enum": _ISOLATION_VALUES, "description": "Minimum isolation tier: process, container, gvisor, or microvm. Default process; untrusted code is raised to at least gvisor by policy."},
+                "privacy_zone": {"type": "string", "enum": _PRIVACY_ZONE_VALUES, "description": "Required privacy / network zone: local_only, private_vpc, or public_cloud. Default public_cloud."},
+                "max_idle_sec": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "Idle time after which the session may expire, in seconds, 1 to 86400. Default 1800."},
+                "max_duration_sec": {"type": "integer", "minimum": 1, "maximum": 604800, "description": "Maximum session lifetime, in seconds, 1 to 604800. Default 14400."},
+                "tenant_id": _TENANT_PARAM,
+            },
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {**_SESSION_OUTPUT_PROPS, "workspace_created": {"type": "boolean"}},
+            "required": ["tenant_id", "session_id", "workspace_id", "provider_id", "state"],
+        },
+    },
+    {
+        "name": "exec_in_session",
+        "title": "Run Command in Session",
+        "description": ("Run one shell command inside an active stateful session's existing sandbox and return exit_code, stdout, stderr and duration. The command sees files left by earlier commands in the same session, and the execution is stored so it can be read later with get_run_artifacts using the session's sandbox_id. Use it after create_session for each step of a multi-step task. Do not use it for a single throwaway command in a fresh sandbox (use run_in_sandbox), to start a session (use create_session), or to end one (use close_session). Not read-only and not idempotent: every call runs the command again, and the command can modify or delete files in the session sandbox and reach the network if the sandbox has egress. Requires session_id and command. The session's stored trust level is re-checked against current tenant policy and egress on every call, so under restricted tenant egress (deny_all, the default, or allowlist) the command is refused if the session's provider does not enforce the egress policy. A session_id that does not exist, or that belongs to another tenant, returns a not-found error; a session that is paused, closed or expired returns an error. Output is redacted."),
+        "annotations": {
+            "title": "Run Command in Session",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "minLength": 1, "description": "Session ID returned by create_session. Required. Example: \"sess_1a2b3c4d5e6f\"."},
+                "command": {"type": "string", "minLength": 1, "description": "Shell command to run inside the session sandbox. Required, non-empty. Example: \"python main.py\"."},
+                "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "Maximum command runtime in seconds, 1 to 86400. Default 120."},
+                "env_vars": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Environment variables for the command, as an object of string names to string values. Example: {\"MODE\": \"test\"}."},
+                "tenant_id": _TENANT_PARAM,
+            },
+            "required": ["session_id", "command"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "string"},
+                "session_id": {"type": "string"},
+                "execution_id": {"type": "string"},
+                "exit_code": {"type": "integer"},
+                "stdout": {"type": "string"},
+                "stderr": {"type": "string"},
+                "duration_ms": {"type": "number"},
+            },
+            "required": ["tenant_id", "session_id", "execution_id", "exit_code", "stdout", "stderr"],
+        },
+    },
+    {
+        "name": "close_session",
+        "title": "Close Stateful Session",
+        "description": ("Close a stateful session by session_id: marks the session closed and terminates its sandbox, so files left in that sandbox are destroyed. Use it when work in a session created with create_session is finished. Do not use it to stop a sandbox that is not part of a session (use terminate_sandbox), to cancel a batch job (use cancel_job), or to read the session's stored outputs first (use get_run_artifacts with the session's sandbox_id before closing). Not read-only and destructive: the session cannot run more commands and its sandbox and files are destroyed. Idempotent for an already closed session: calling it again returns the closed session with already_closed=true. Requires session_id. Returns the closed session record. A session_id that does not exist, or that belongs to another tenant, returns a not-found error. Non-admin API keys can only close their own tenant's sessions."),
+        "annotations": {
+            "title": "Close Stateful Session",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "minLength": 1, "description": "Session ID returned by create_session. Required. Example: \"sess_1a2b3c4d5e6f\"."},
+                "archive_workspace": {"type": "boolean", "default": False, "description": "If true, also archive the session's workspace. Default false."},
+                "tenant_id": _TENANT_PARAM,
+            },
+            "required": ["session_id"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {**_SESSION_OUTPUT_PROPS, "already_closed": {"type": "boolean"}},
+            "required": ["tenant_id", "session_id", "state", "already_closed"],
+        },
+    },
+    {
+        "name": "terminate_sandbox",
+        "title": "Terminate Sandbox",
+        "description": ("Terminate (stop and destroy) one sandbox by sandbox_id, release its capacity, and record its cost and a terminate audit event. Use it to stop a sandbox that is still running, for example one left by a session or a batch task, or to cancel work in that sandbox. Do not use it to end a stateful session (use close_session, which closes the session and terminates its sandbox), to cancel a whole batch job (use cancel_job), or to check state first (use get_sandbox or list_sandboxes). run_in_sandbox already terminates its own sandbox when the call ends. Not read-only and destructive: the sandbox and any files in it are destroyed and cannot be recovered. Idempotent: terminating an already terminated sandbox changes nothing and returns already_terminated=true. Requires sandbox_id. Returns sandbox_id, state (terminated), already_terminated, terminated_at and actual cost. A sandbox_id that does not exist, or that belongs to another tenant, returns a not-found error. Non-admin API keys can only terminate their own tenant's sandboxes."),
+        "annotations": {
+            "title": "Terminate Sandbox",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sandbox_id": {"type": "string", "minLength": 1, "description": "Sandbox ID to terminate, as returned by create_session, list_sandboxes, get_sandbox, or the REST API. Required. Example: \"sbx_1a2b3c4d5e6f\"."},
+                "tenant_id": _TENANT_PARAM,
+            },
+            "required": ["sandbox_id"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "string"},
+                "sandbox_id": {"type": "string"},
+                "provider_id": {"type": "string"},
+                "state": {"type": "string"},
+                "already_terminated": {"type": "boolean"},
+                "terminated_at": {"type": ["string", "null"]},
+            },
+            "required": ["tenant_id", "sandbox_id", "state", "already_terminated"],
+        },
+    },
+]
+
+TOOLS_SCHEMA.extend(LIFECYCLE_TOOLS_SCHEMA)
+
 
 
 for _tool in TOOLS_SCHEMA:
@@ -928,10 +1199,18 @@ class BoxRouterMCPServer:
                     },
                     "capabilities": {"tools": {}},
                     "instructions": (
-                        "BoxRouter sandbox control plane. explain_route, plan_batch_optimization, "
-                        "list_providers, get_sandbox, list_sandboxes, get_run_artifacts, and "
-                        "get_route_audit are read-only. run_in_sandbox executes shell commands "
-                        "and defaults to untrusted_code=true (fail-closed under restricted egress)."
+                        "BoxRouter sandbox control plane with 15 tools. Read-only: explain_route, "
+                        "plan_batch_optimization, list_providers, get_sandbox (sandbox state only), "
+                        "list_sandboxes, get_run_artifacts (stored outputs only), get_route_audit "
+                        "(route decision and audit trail, including exec and terminate events), and "
+                        "get_job (batch job progress). Execution: run_in_sandbox runs one command in "
+                        "a fresh sandbox; submit_batch_job runs a batch as a durable job (cancel with "
+                        "cancel_job); create_session, exec_in_session, and close_session manage a "
+                        "stateful session whose sandbox is shared across commands; terminate_sandbox "
+                        "stops a running sandbox. Executing tools default to untrusted code "
+                        "(fail-closed): under restricted egress (deny_all, the default, or allowlist) "
+                        "they are rejected when no eligible provider enforces the egress policy. "
+                        "Tools only see the API key's tenant."
                     ),
                 },
             }
@@ -1244,6 +1523,9 @@ class BoxRouterMCPServer:
         if name in ("get_sandbox", "list_sandboxes", "get_run_artifacts", "get_route_audit"):
             return _dispatch_inspection(self, name, args, tenant_id)
 
+        if name in _LIFECYCLE_TOOL_NAMES:
+            return _dispatch_lifecycle(self, name, args, tenant_id)
+
         raise ValueError(f"Unknown tool: {name}")
 
 
@@ -1295,6 +1577,131 @@ def _dispatch_inspection(server: "BoxRouterMCPServer", name: str, args: Dict[str
     limit = _inspection_int(args, "limit", 50, 1, 200)
     offset = _inspection_int(args, "offset", 0, 0, None)
     return _inspect_route_audit(store, tenant_id, sandbox_id=sandbox_id, job_id=job_id, limit=limit, offset=offset)
+
+
+
+def _lifecycle_bool(args: Dict[str, Any], key: str, default: bool) -> bool:
+    value = args.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"Invalid {key}: expected a boolean")
+    return value
+
+
+def _lifecycle_commands(value: Any, key: str) -> List[str]:
+    if not isinstance(value, list) or not value or not all(isinstance(c, str) and c.strip() for c in value):
+        raise ValueError(f"Invalid {key}: expected a non-empty array of non-empty command strings")
+    return list(value)
+
+
+def _build_job_request(server: "BoxRouterMCPServer", args: Dict[str, Any]) -> BatchRequest:
+    groups_arg = args.get("groups")
+    tasks_arg = args.get("tasks")
+    if groups_arg is not None and tasks_arg is not None:
+        raise ValueError("Provide only one of groups or tasks")
+    if groups_arg is not None:
+        if not isinstance(groups_arg, list) or not groups_arg:
+            raise ValueError("Invalid groups: expected a non-empty array of task group objects")
+        groups = server._build_batch_groups({"groups": groups_arg})
+        for idx, (grp, raw) in enumerate(zip(groups, groups_arg)):
+            if isinstance(raw, dict) and raw.get("commands") is not None:
+                grp.commands = _lifecycle_commands(raw.get("commands"), f"groups[{idx}].commands")
+    elif tasks_arg is not None:
+        commands = _lifecycle_commands(tasks_arg, "tasks")
+        raw_min_iso = args.get("min_isolation")
+        groups = [
+            BatchTaskGroup(
+                group_id="mcp_batch",
+                task_type=_parse_enum(TaskType, args.get("task_type", "lightweight_script"), "task_type"),
+                count=len(commands),
+                avg_active_sec=int(args.get("avg_active_sec", 5)),
+                avg_idle_sec=int(args.get("avg_idle_sec", 0)),
+                min_isolation=_parse_enum(IsolationLevel, raw_min_iso, "min_isolation") if raw_min_iso is not None else None,
+                privacy_zone=_parse_enum(PrivacyZone, args.get("privacy_zone", "public_cloud"), "privacy_zone"),
+                commands=commands,
+            )
+        ]
+    else:
+        commands = _lifecycle_commands(args["commands"], "commands") if args.get("commands") is not None else []
+        if "count" not in args and not commands:
+            raise ValueError("Provide groups, tasks, count, or commands")
+        count = int(args["count"]) if "count" in args else len(commands)
+        if count < 1:
+            raise ValueError("Invalid count: must be at least 1")
+        raw_min_iso = args.get("min_isolation")
+        groups = [
+            BatchTaskGroup(
+                group_id="mcp_batch",
+                task_type=_parse_enum(TaskType, args.get("task_type", "lightweight_script"), "task_type"),
+                count=count,
+                avg_active_sec=int(args.get("avg_active_sec", 5)),
+                avg_idle_sec=int(args.get("avg_idle_sec", 0)),
+                min_isolation=_parse_enum(IsolationLevel, raw_min_iso, "min_isolation") if raw_min_iso is not None else None,
+                privacy_zone=_parse_enum(PrivacyZone, args.get("privacy_zone", "public_cloud"), "privacy_zone"),
+                commands=commands,
+            )
+        ]
+    max_cost = args.get("max_total_cost_usd")
+    idem = args.get("idempotency_key")
+    if idem is not None and (not isinstance(idem, str) or not idem.strip()):
+        raise ValueError("Invalid idempotency_key: expected a non-empty string")
+    deadline = args.get("deadline_sec")
+    return BatchRequest(
+        groups=groups,
+        prefer_self_hosted=_lifecycle_bool(args, "prefer_self_hosted", True),
+        use_free_tier_first=_lifecycle_bool(args, "use_free_tier_first", True),
+        max_total_cost_usd=float(max_cost) if max_cost is not None else None,
+        idempotency_key=idem,
+        deadline_sec=int(deadline) if deadline is not None else None,
+        max_retries=int(args.get("max_retries", 2)),
+    )
+
+
+def _dispatch_lifecycle(server: "BoxRouterMCPServer", name: str, args: Dict[str, Any], tenant_id: str) -> Any:
+    from boxrouter.batch_optimizer import apply_task_type_security
+    from boxrouter import mcp_lifecycle as lc
+
+    router = server.router
+    if name == "submit_batch_job":
+        return lc.submit_batch_job(router, tenant_id, _build_job_request(server, args))
+    if name in ("get_job", "cancel_job"):
+        job_id = _inspection_str(args, "job_id", required=True)
+        return lc.get_job(router, tenant_id, job_id) if name == "get_job" else lc.cancel_job(router, tenant_id, job_id)
+    if name == "create_session":
+        raw_untrusted = _lifecycle_bool(args, "untrusted_code", True)
+        # Same fail-closed rule as run_in_sandbox.
+        raw_untrusted = server._mcp_treat_as_untrusted(tenant_id, raw_untrusted)
+        raw_task_type = args.get("task_type")
+        req = SandboxRequest(
+            workload=_parse_enum(WorkloadProfile, args.get("workload", "interactive_agent"), "workload"),
+            routing_strategy=_parse_enum(RoutingStrategy, args.get("routing_strategy", "balanced"), "routing_strategy"),
+            task_type=_parse_enum(TaskType, raw_task_type, "task_type") if raw_task_type else None,
+            vcpu=int(args.get("vcpu", 2)),
+            ram_gb=float(args.get("ram_gb", 4.0)),
+            gpu=args.get("gpu"),
+            min_isolation=_parse_enum(IsolationLevel, args.get("min_isolation", "process"), "min_isolation"),
+            privacy_zone=_parse_enum(PrivacyZone, args.get("privacy_zone", "public_cloud"), "privacy_zone"),
+            untrusted_code=raw_untrusted,
+        )
+        req = apply_task_type_security(req)
+        workspace_id = _inspection_str(args, "workspace_id")
+        max_idle = _inspection_int(args, "max_idle_sec", 1800, 1, 86400)
+        max_dur = _inspection_int(args, "max_duration_sec", 14400, 1, 604800)
+        return lc.create_session(
+            router, tenant_id, req, workspace_id=workspace_id, max_idle_sec=max_idle, max_duration_sec=max_dur
+        )
+    if name == "exec_in_session":
+        session_id = _inspection_str(args, "session_id", required=True)
+        command = args.get("command")
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError("Invalid command: expected a non-empty string")
+        timeout_sec = _inspection_int(args, "timeout_sec", 120, 1, 86400)
+        env_vars = _parse_str_dict(args.get("env_vars"), "env_vars")
+        return lc.exec_in_session(router, tenant_id, session_id, command, timeout_sec=timeout_sec, env_vars=env_vars or None)
+    if name == "close_session":
+        session_id = _inspection_str(args, "session_id", required=True)
+        return lc.close_session(router, tenant_id, session_id, archive_workspace=_lifecycle_bool(args, "archive_workspace", False))
+    sandbox_id = _inspection_str(args, "sandbox_id", required=True)
+    return lc.terminate_sandbox(router, tenant_id, sandbox_id)
 
 
 def is_production_env() -> bool:

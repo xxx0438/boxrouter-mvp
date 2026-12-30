@@ -1,7 +1,7 @@
 {
   "name": "boxrouter",
   "version": "1.0.0",
-  "description": "Local stdio MCP server for BoxRouter sandbox routing, batch planning, provider listing, sandbox execution, and read-only inspection of past sandboxes, stored run outputs, and route audits.",
+  "description": "Local stdio MCP server for BoxRouter: sandbox routing, durable batch jobs, stateful sessions, sandbox execution and termination, and read-only inspection.",
   "mcpServers": {
     "boxrouter": {
       "command": "python3",

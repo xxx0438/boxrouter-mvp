@@ -195,7 +195,7 @@ class TestMcpStandards(unittest.TestCase):
     def test_tools_list_has_annotations_enums_and_output_schemas(self) -> None:
         resp = self.mcp.handle_request({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
         tools = {t["name"]: t for t in resp["result"]["tools"]}
-        self.assertEqual(set(tools.keys()), {"explain_route", "plan_batch_optimization", "list_providers", "run_in_sandbox", "get_sandbox", "list_sandboxes", "get_run_artifacts", "get_route_audit"})
+        self.assertEqual(set(tools.keys()), {"explain_route", "plan_batch_optimization", "list_providers", "run_in_sandbox", "get_sandbox", "list_sandboxes", "get_run_artifacts", "get_route_audit", "submit_batch_job", "get_job", "cancel_job", "create_session", "exec_in_session", "close_session", "terminate_sandbox"})
 
         for name, tool in tools.items():
             self.assertIn("title", tool, name)
@@ -458,6 +458,8 @@ class TestMcpStandards(unittest.TestCase):
             {
                 "explain_route", "plan_batch_optimization", "list_providers", "run_in_sandbox",
                 "get_sandbox", "list_sandboxes", "get_run_artifacts", "get_route_audit",
+                "submit_batch_job", "get_job", "cancel_job", "create_session",
+                "exec_in_session", "close_session", "terminate_sandbox",
             },
         )
         cases = [
@@ -501,6 +503,17 @@ class TestMcpStandards(unittest.TestCase):
             ("get_run_artifacts", {"sandbox_id": inspect_id}),
             ("get_route_audit", {"sandbox_id": inspect_id}),
             ("get_route_audit", {"sandbox_id": inspect_id, "limit": 2}),
+        ]
+        job = self._successful_structured_content(92, "submit_batch_job", {"tasks": ["echo job-schema"]})
+        sess = self._successful_structured_content(93, "create_session", {"untrusted_code": False})
+        cases += [
+            ("submit_batch_job", {"count": 1}),
+            ("get_job", {"job_id": job["job_id"]}),
+            ("cancel_job", {"job_id": job["job_id"]}),
+            ("create_session", {"untrusted_code": False}),
+            ("exec_in_session", {"session_id": sess["session_id"], "command": "echo session-schema"}),
+            ("close_session", {"session_id": sess["session_id"]}),
+            ("terminate_sandbox", {"sandbox_id": inspect_id}),
         ]
         covered = set()
         # Successful run_in_sandbox output is produced with explicit untrusted_code=false,

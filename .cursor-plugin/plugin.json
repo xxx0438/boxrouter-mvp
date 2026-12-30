@@ -2,7 +2,7 @@
   "name": "boxrouter",
   "displayName": "BoxRouter",
   "version": "1.0.0",
-  "description": "Local stdio MCP server for BoxRouter, a provider-neutral sandbox control plane: explain routing, plan batch optimization, list providers, and run commands in sandboxes. AGPL-3.0.",
+  "description": "Local stdio MCP server for BoxRouter, a provider-neutral sandbox control plane: explain routing, plan batch optimization, list providers, run commands in sandboxes, and inspect past sandboxes, stored run outputs, and route audits (read-only). AGPL-3.0.",
   "author": {
     "name": "Yizhi Liu"
   },

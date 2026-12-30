@@ -195,7 +195,7 @@ class TestMcpStandards(unittest.TestCase):
     def test_tools_list_has_annotations_enums_and_output_schemas(self) -> None:
         resp = self.mcp.handle_request({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
         tools = {t["name"]: t for t in resp["result"]["tools"]}
-        self.assertEqual(set(tools.keys()), {"explain_route", "plan_batch_optimization", "list_providers", "run_in_sandbox"})
+        self.assertEqual(set(tools.keys()), {"explain_route", "plan_batch_optimization", "list_providers", "run_in_sandbox", "get_sandbox", "list_sandboxes", "get_run_artifacts", "get_route_audit"})
 
         for name, tool in tools.items():
             self.assertIn("title", tool, name)
@@ -203,7 +203,7 @@ class TestMcpStandards(unittest.TestCase):
             self.assertIn("outputSchema", tool, name)
             self.assertEqual(tool["outputSchema"]["type"], "object", name)
 
-        for ro_name in ("explain_route", "plan_batch_optimization", "list_providers"):
+        for ro_name in ("explain_route", "plan_batch_optimization", "list_providers", "get_sandbox", "list_sandboxes", "get_run_artifacts", "get_route_audit"):
             ann = tools[ro_name]["annotations"]
             self.assertTrue(ann["readOnlyHint"], ro_name)
             self.assertFalse(ann["destructiveHint"], ro_name)
@@ -455,7 +455,10 @@ class TestMcpStandards(unittest.TestCase):
         schemas = self._advertised_output_schemas()
         self.assertEqual(
             set(schemas),
-            {"explain_route", "plan_batch_optimization", "list_providers", "run_in_sandbox"},
+            {
+                "explain_route", "plan_batch_optimization", "list_providers", "run_in_sandbox",
+                "get_sandbox", "list_sandboxes", "get_run_artifacts", "get_route_audit",
+            },
         )
         cases = [
             ("explain_route", {"workload": "interactive_agent", "routing_strategy": "local_first"}),
@@ -474,6 +477,8 @@ class TestMcpStandards(unittest.TestCase):
             }),
             ("plan_batch_optimization", {"count": 50000, "max_total_cost_usd": 0}),
             ("list_providers", {}),
+            ("list_sandboxes", {}),
+            ("list_sandboxes", {"status": "terminated", "limit": 5, "offset": 0}),
             ("run_in_sandbox", {"command": "echo schema-check", "untrusted_code": False}),
             ("run_in_sandbox", {
                 "command": "python3 -c 'print(1)'",
@@ -481,6 +486,21 @@ class TestMcpStandards(unittest.TestCase):
                 "task_type": "lightweight_script",
                 "return_files": ["/tmp/pey47-missing-output.txt"],
             }),
+        ]
+        # Inspection tools need a sandbox_id from a successful run.
+        self.router.policy.set_tenant_policy(
+            "default", TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED))
+        )
+        ran = self.mcp.handle_request({
+            "jsonrpc": "2.0", "id": 91, "method": "tools/call",
+            "params": {"name": "run_in_sandbox", "arguments": {"command": "echo inspect", "untrusted_code": False}},
+        })
+        inspect_id = ran["result"]["structuredContent"]["sandbox_id"]
+        cases += [
+            ("get_sandbox", {"sandbox_id": inspect_id}),
+            ("get_run_artifacts", {"sandbox_id": inspect_id}),
+            ("get_route_audit", {"sandbox_id": inspect_id}),
+            ("get_route_audit", {"sandbox_id": inspect_id, "limit": 2}),
         ]
         covered = set()
         # Successful run_in_sandbox output is produced with explicit untrusted_code=false,

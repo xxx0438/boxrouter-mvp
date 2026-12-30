@@ -22,6 +22,13 @@ from boxrouter.models import (
     WorkloadProfile,
 )
 from boxrouter.router import describe_execution_differences
+from boxrouter.mcp_inspection import (
+    SANDBOX_STATES as _INSPECT_STATES,
+    get_route_audit as _inspect_route_audit,
+    get_run_artifacts as _inspect_run_artifacts,
+    get_sandbox as _inspect_get_sandbox,
+    list_sandboxes as _inspect_list_sandboxes,
+)
 from boxrouter.security import APIKeyManager, AuthPrincipal, open_api_key_store
 
 _E = TypeVar("_E", bound=Enum)
@@ -151,7 +158,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "explain_route",
         "title": "Explain Sandbox Route",
-        "description": ("Dry-run routing for one sandbox workload: ranks the configured sandbox providers and returns the provider that would be selected, fallback order, per-candidate scores, estimated costs, and rejection reasons, without creating a sandbox or running anything. Use it to preview or explain a routing decision, compare cost or latency across providers, or see why providers were excluded before calling run_in_sandbox. Do not use it to execute code (use run_in_sandbox), to split many invocations across providers (use plan_batch_optimization), or to list provider inventory without ranking (use list_providers). Read-only and deterministic for unchanged provider state: it starts no sandbox and runs no command. All parameters are optional. Returns selected_provider (null when no provider is eligible), fallback_chain, candidates with scores and rejection_reasons, excluded, and a text explanation. Invalid enum values or out-of-range numbers return an error. Commands are treated as untrusted by default; under restricted tenant egress (deny_all or allowlist) providers that do not declare egress-policy enforcement are rejected. BoxRouter's separate egress check endpoint is advisory and does not block live network traffic."),
+        "description": ("Dry-run routing for one sandbox workload: ranks the configured sandbox providers and returns the provider that would be selected, fallback order, per-candidate scores, estimated costs, and rejection reasons, without creating a sandbox or running anything. Use it to preview or explain a routing decision, compare cost or latency across providers, or see why providers were excluded before calling run_in_sandbox. Do not use it to execute code (use run_in_sandbox), to split many invocations across providers (use plan_batch_optimization), or to list provider inventory without ranking (use list_providers). To see the route decision stored for a sandbox that already ran, use get_route_audit. Read-only and deterministic for unchanged provider state: it starts no sandbox and runs no command. All parameters are optional. Returns selected_provider (null when no provider is eligible), fallback_chain, candidates with scores and rejection_reasons, excluded, and a text explanation. Invalid enum values or out-of-range numbers return an error. Commands are treated as untrusted by default; under restricted tenant egress (deny_all or allowlist) providers that do not declare egress-policy enforcement are rejected. BoxRouter's separate egress check endpoint is advisory and does not block live network traffic."),
         "annotations": {
             "title": "Explain Sandbox Route",
             "readOnlyHint": True,
@@ -281,7 +288,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "plan_batch_optimization",
         "title": "Plan Batch Optimization",
-        "description": ('Plan, without running anything, how to split a batch of sandbox invocations across providers: returns shards with the assigned provider, invocation mode, sandbox count, right-sized vCPU/RAM, and estimated cost compared with a single-provider baseline. Use it for large-volume or mixed-task batches when deciding where and how to run them. Do not use it to execute commands (use run_in_sandbox), to rank providers for one workload (use explain_route), or to list providers (use list_providers). Read-only planning: it creates no sandboxes and changes no provider state. Pass groups for mixed-task batches, or top-level count (default 50) and task_type for a single group. Returns shards, unallocated_calls, total_sandboxes_needed, optimized and naive costs, estimated savings, and notes; calls that no eligible provider can take are counted in unallocated_calls. Under restricted tenant egress (deny_all or allowlist) the batch is treated as untrusted code, so only providers that declare egress-policy enforcement are planned.'),
+        "description": ('Plan, without running anything, how to split a batch of sandbox invocations across providers: returns shards with the assigned provider, invocation mode, sandbox count, right-sized vCPU/RAM, and estimated cost compared with a single-provider baseline. Use it for large-volume or mixed-task batches when deciding where and how to run them. Do not use it to execute commands (use run_in_sandbox), to rank providers for one workload (use explain_route), or to list providers (use list_providers). To see the stored plan and task providers of a submitted batch job, use get_route_audit with job_id. Read-only planning: it creates no sandboxes and changes no provider state. Pass groups for mixed-task batches, or top-level count (default 50) and task_type for a single group. Returns shards, unallocated_calls, total_sandboxes_needed, optimized and naive costs, estimated savings, and notes; calls that no eligible provider can take are counted in unallocated_calls. Under restricted tenant egress (deny_all or allowlist) the batch is treated as untrusted code, so only providers that declare egress-policy enforcement are planned.'),
         "annotations": {
             "title": "Plan Batch Optimization",
             "readOnlyHint": True,
@@ -414,7 +421,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "list_providers",
         "title": "List Sandbox Providers",
-        "description": ('List the sandbox providers configured in BoxRouter with their current health, active and maximum concurrency, declared and effective isolation, capabilities, simulation flag, credential status, and free-tier credit. Use it to discover provider IDs for allow_providers or deny_providers, check which providers are healthy or have credentials, or compare provider execution differences. Do not use it to choose a provider for a workload: it does not rank or filter by requirements; use explain_route for that, or plan_batch_optimization for batches. Read-only: it starts no sandbox and contacts no provider API. Both parameters are optional. Returns providers (array of provider records) and count. An unknown provider_id returns an error.'),
+        "description": ('List the sandbox providers configured in BoxRouter with their current health, active and maximum concurrency, declared and effective isolation, capabilities, simulation flag, credential status, and free-tier credit. Use it to discover provider IDs for allow_providers or deny_providers, check which providers are healthy or have credentials, or compare provider execution differences. Do not use it to choose a provider for a workload: it does not rank or filter by requirements; use explain_route for that, or plan_batch_optimization for batches. To list sandboxes that were created, use list_sandboxes. Read-only: it starts no sandbox and contacts no provider API. Both parameters are optional. Returns providers (array of provider records) and count. An unknown provider_id returns an error.'),
         "annotations": {
             "title": "List Sandbox Providers",
             "readOnlyHint": True,
@@ -446,7 +453,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "run_in_sandbox",
         "title": "Run Command in Sandbox",
-        "description": ('Create an ephemeral sandbox on the provider chosen by BoxRouter routing, optionally upload text files, run one shell command, optionally read back files, then terminate the sandbox. Use it when code actually needs to run in an isolated sandbox. Do not use it to preview routing or cost (use explain_route), to plan many invocations (use plan_batch_optimization), or to inspect providers (use list_providers). Not read-only and not idempotent: every call creates a new sandbox, the command can modify or delete files inside it and reach the network if the sandbox has egress, and the sandbox and its files are destroyed on termination, so request needed outputs in return_files. Requires command. Returns provider_id, sandbox_id, exit_code, stdout, stderr, duration_ms, and returned_files (each file up to 1 MiB, otherwise an error entry). Fails with an error if command is empty, arguments are invalid, no provider is eligible, or the command exceeds timeout_sec (default 120 seconds). Commands are treated as untrusted by default. Under restricted tenant egress (deny_all or allowlist), untrusted_code=false is ignored, and the call is rejected if no eligible provider declares egress-policy enforcement.'),
+        "description": ('Create an ephemeral sandbox on the provider chosen by BoxRouter routing, optionally upload text files, run one shell command, optionally read back files, then terminate the sandbox. Use it when code actually needs to run in an isolated sandbox. Do not use it to preview routing or cost (use explain_route), to plan many invocations (use plan_batch_optimization), or to inspect providers (use list_providers). To look up a finished run afterwards, use get_sandbox with the returned sandbox_id, or get_route_audit to see why its provider was chosen; get_run_artifacts only returns outputs that were stored, and this tool does not store its stdout, stderr, or returned files. Not read-only and not idempotent: every call creates a new sandbox, the command can modify or delete files inside it and reach the network if the sandbox has egress, and the sandbox and its files are destroyed on termination, so request needed outputs in return_files. Requires command. Returns provider_id, sandbox_id, exit_code, stdout, stderr, duration_ms, and returned_files (each file up to 1 MiB, otherwise an error entry). Fails with an error if command is empty, arguments are invalid, no provider is eligible, or the command exceeds timeout_sec (default 120 seconds). Commands are treated as untrusted by default. Under restricted tenant egress (deny_all or allowlist), untrusted_code=false is ignored, and the call is rejected if no eligible provider declares egress-policy enforcement.'),
         "annotations": {
             "title": "Run Command in Sandbox",
             "readOnlyHint": False,
@@ -562,6 +569,155 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "routing_strategy",
                 "returned_files",
             ],
+        },
+    },
+    {
+        "name": "get_sandbox",
+        "title": "Get Sandbox Status",
+        "description": ("Look up one persisted sandbox by sandbox_id and return its status and metadata: provider, state (pending, running, paused, terminated, failed), resources, image, isolation, timestamps, cost, untrusted-code flag, a summary of the route decision that placed it, and exit info taken from persisted exec and terminate audit events. Use it after run_in_sandbox returns a sandbox_id to check what happened to that sandbox, or to inspect a sandbox created through the REST API or scheduler. Do not use it to list sandboxes (use list_sandboxes), to see stored command output or files (use get_run_artifacts), to see the full route decision and audit trail (use get_route_audit), or to run code (use run_in_sandbox). Read-only with no side effects: it reads the control-plane database only, contacts no provider, and does not change the sandbox. Requires sandbox_id. Returns the sandbox record with route_summary and exit_info. A sandbox_id that does not exist, or that belongs to another tenant, returns a not-found error. Non-admin API keys only see their own tenant; passing another tenant_id is rejected. Secret values are redacted."),
+        "annotations": {
+            "title": "Get Sandbox Status",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sandbox_id": {"type": "string", "minLength": 1, "description": "Sandbox ID returned by run_in_sandbox or the REST API. Required. Example: \"sbx_1a2b3c4d5e6f\"."},
+                "tenant_id": {"type": "string", "description": "Optional tenant ID to inspect. Omit to use the tenant of the API key; non-admin API keys can only use their own tenant. Example: \"default\"."},
+            },
+            "required": ["sandbox_id"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "sandbox_id": {"type": "string"},
+                "tenant_id": {"type": "string"},
+                "provider_id": {"type": "string"},
+                "state": {"type": "string", "enum": list(_INSPECT_STATES)},
+                "created_at": {"type": ["string", "null"]},
+                "terminated_at": {"type": ["string", "null"]},
+                "route_summary": {"type": ["object", "null"]},
+                "exit_info": {"type": "object"},
+                "metadata": {"type": "object"},
+            },
+            "required": ["sandbox_id", "tenant_id", "provider_id", "state", "route_summary", "exit_info"],
+        },
+    },
+    {
+        "name": "list_sandboxes",
+        "title": "List Recent Sandboxes",
+        "description": ("List the caller tenant's persisted sandboxes, newest first, with optional status and provider filters and offset pagination. Each entry includes sandbox_id, provider, state, timestamps, and a short route summary. Use it to find a sandbox_id when you do not have one, to review recent runs, or to see which sandboxes are still running. Do not use it to inspect one sandbox in detail (use get_sandbox), to list sandbox providers (use list_providers), or to run code (use run_in_sandbox). Read-only with no side effects: it reads the control-plane database only and contacts no provider. All parameters are optional. Returns sandboxes, count, total (matching rows for the tenant), limit, offset, next_offset (null on the last page), and has_more. Invalid status, limit, or offset values return an error. Non-admin API keys only see their own tenant; passing another tenant_id is rejected."),
+        "annotations": {
+            "title": "List Recent Sandboxes",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": list(_INSPECT_STATES), "description": "Optional state filter: pending, running, paused, terminated, or failed. Omit to include every state."},
+                "provider_id": {"type": "string", "description": "Optional provider filter; only sandboxes placed on this provider are returned. Example: \"docker\"."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "Maximum number of sandboxes to return, 1 to 100. Default 20."},
+                "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Number of matching sandboxes to skip, for pagination. Default 0. Pass the previous response's next_offset to get the next page."},
+                "tenant_id": {"type": "string", "description": "Optional tenant ID to list. Omit to use the tenant of the API key; non-admin API keys can only use their own tenant. Example: \"default\"."},
+            },
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "string"},
+                "sandboxes": {"type": "array", "items": {"type": "object"}},
+                "count": {"type": "integer"},
+                "total": {"type": "integer"},
+                "limit": {"type": "integer"},
+                "offset": {"type": "integer"},
+                "next_offset": {"type": ["integer", "null"]},
+                "has_more": {"type": "boolean"},
+            },
+            "required": ["tenant_id", "sandboxes", "count", "total", "limit", "offset", "next_offset", "has_more"],
+        },
+    },
+    {
+        "name": "get_run_artifacts",
+        "title": "Get Stored Run Outputs",
+        "description": ("Return outputs that BoxRouter persisted for a past run, looked up by sandbox_id, job_id, or both: durable batch job task results (status, exit_code, stdout, stderr), stateful session executions (command, exit_code, stdout, stderr), session artifact metadata (name, path, size, sha256), and exec audit entries (command snippet, exit_code, duration). Use it to review results of a finished batch job or session after the fact. Do not use it to fetch files produced by run_in_sandbox: that tool returns stdout, stderr and return_files directly and stores none of them, and it destroys the sandbox afterwards, so those files cannot be recovered later. Do not use it for sandbox status (use get_sandbox) or routing reasons (use get_route_audit). Read-only with no side effects: it reads stored records only and never contacts a provider or reads files from a sandbox. Provide sandbox_id or job_id. Returns task_outputs, session_executions, session_artifacts, exec_audit, stored_outputs_available, and limitations describing what is not stored; when nothing was stored the lists are empty rather than filled with guessed data. An unknown sandbox_id or job_id, or one belonging to another tenant, returns a not-found error. Non-admin API keys only see their own tenant. Stored output is redacted."),
+        "annotations": {
+            "title": "Get Stored Run Outputs",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sandbox_id": {"type": "string", "minLength": 1, "description": "Sandbox ID whose stored outputs to return. Provide sandbox_id, job_id, or both. Example: \"sbx_1a2b3c4d5e6f\"."},
+                "job_id": {"type": "string", "minLength": 1, "description": "Durable batch job ID whose task outputs to return. When combined with sandbox_id, only that job's tasks on that sandbox are returned. Example: \"job_1a2b3c4d5e6f\"."},
+                "tenant_id": {"type": "string", "description": "Optional tenant ID to inspect. Omit to use the tenant of the API key; non-admin API keys can only use their own tenant. Example: \"default\"."},
+            },
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "string"},
+                "sandbox_id": {"type": ["string", "null"]},
+                "job_id": {"type": ["string", "null"]},
+                "stored_outputs_available": {"type": "boolean"},
+                "task_outputs": {"type": "array", "items": {"type": "object"}},
+                "session_executions": {"type": "array", "items": {"type": "object"}},
+                "session_artifacts": {"type": "array", "items": {"type": "object"}},
+                "exec_audit": {"type": "array", "items": {"type": "object"}},
+                "file_contents_stored": {"type": "boolean"},
+                "limitations": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["tenant_id", "stored_outputs_available", "task_outputs", "session_executions", "session_artifacts", "exec_audit", "limitations"],
+        },
+    },
+    {
+        "name": "get_route_audit",
+        "title": "Get Route Decision Audit",
+        "description": ("Return the persisted routing record for one sandbox or one durable batch job: the stored route decision (selected provider, strategy, selection rule, fallback chain, candidate scores, rejection reasons, excluded providers, explanation) plus the audit events recorded for it in chronological order, such as spawn, spawn_failover, exec, policy_denied, egress_policy_refused, budget_rejected, and terminate. For a job it returns the stored batch plan, each task's provider and sandbox, and the route decision of each sandbox the job used. Use it after the fact to explain why a provider was chosen or rejected, or which policy or budget check denied a run. Do not use it to preview a future routing decision (use explain_route), to check sandbox status (use get_sandbox), or to change provider configuration (no MCP tool changes configuration). Read-only with no side effects: it reads the control-plane database only. Provide exactly one of sandbox_id or job_id. Returns route_decision, policy_events, audit_events, audit_total, and pagination fields next_offset and has_more. An unknown ID, or one belonging to another tenant, returns a not-found error. Non-admin API keys only see their own tenant. Audit details are redacted."),
+        "annotations": {
+            "title": "Get Route Decision Audit",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sandbox_id": {"type": "string", "minLength": 1, "description": "Sandbox ID whose stored route decision and audit events to return. Provide exactly one of sandbox_id or job_id. Example: \"sbx_1a2b3c4d5e6f\"."},
+                "job_id": {"type": "string", "minLength": 1, "description": "Durable batch job ID whose stored plan, task providers, and audit events to return. Provide exactly one of sandbox_id or job_id. Example: \"job_1a2b3c4d5e6f\"."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50, "description": "Maximum number of audit events to return, 1 to 200. Default 50."},
+                "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Number of audit events to skip, for pagination, in chronological order. Default 0. Pass the previous response's next_offset to get the next page."},
+                "tenant_id": {"type": "string", "description": "Optional tenant ID to inspect. Omit to use the tenant of the API key; non-admin API keys can only use their own tenant. Example: \"default\"."},
+            },
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "string"},
+                "sandbox_id": {"type": "string"},
+                "job_id": {"type": "string"},
+                "route_decision": {"type": ["object", "null"]},
+                "audit_events": {"type": "array", "items": {"type": "object"}},
+                "audit_total": {"type": "integer"},
+                "limit": {"type": "integer"},
+                "offset": {"type": "integer"},
+                "next_offset": {"type": ["integer", "null"]},
+                "has_more": {"type": "boolean"},
+            },
+            "required": ["tenant_id", "audit_events", "audit_total", "limit", "offset", "next_offset", "has_more"],
         },
     },
 ]
@@ -773,7 +929,8 @@ class BoxRouterMCPServer:
                     "capabilities": {"tools": {}},
                     "instructions": (
                         "BoxRouter sandbox control plane. explain_route, plan_batch_optimization, "
-                        "and list_providers are read-only. run_in_sandbox executes shell commands "
+                        "list_providers, get_sandbox, list_sandboxes, get_run_artifacts, and "
+                        "get_route_audit are read-only. run_in_sandbox executes shell commands "
                         "and defaults to untrusted_code=true (fail-closed under restricted egress)."
                     ),
                 },
@@ -1084,7 +1241,60 @@ class BoxRouterMCPServer:
                     "returned_files": returned_files,
                 }
 
+        if name in ("get_sandbox", "list_sandboxes", "get_run_artifacts", "get_route_audit"):
+            return _dispatch_inspection(self, name, args, tenant_id)
+
         raise ValueError(f"Unknown tool: {name}")
+
+
+
+def _inspection_str(args: Dict[str, Any], key: str, required: bool = False) -> Optional[str]:
+    value = args.get(key)
+    if value is None:
+        if required:
+            raise ValueError(f"Invalid {key}: required non-empty string")
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Invalid {key}: expected a non-empty string")
+    return value.strip()
+
+
+def _inspection_int(args: Dict[str, Any], key: str, default: int, minimum: int, maximum: Optional[int]) -> int:
+    value = args.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Invalid {key}: expected an integer")
+    if value < minimum or (maximum is not None and value > maximum):
+        bound = f"between {minimum} and {maximum}" if maximum is not None else f"at least {minimum}"
+        raise ValueError(f"Invalid {key}: must be {bound}")
+    return value
+
+
+def _dispatch_inspection(server: "BoxRouterMCPServer", name: str, args: Dict[str, Any], tenant_id: str) -> Any:
+    """Read-only inspection tools, scoped to the tenant resolved from the API key."""
+    store = server.router.store
+    if name == "get_sandbox":
+        return _inspect_get_sandbox(store, tenant_id, _inspection_str(args, "sandbox_id", required=True))
+    if name == "list_sandboxes":
+        status = args.get("status")
+        if status is not None and status not in _INSPECT_STATES:
+            raise ValueError(f"Invalid status: {status!r}. Expected one of: {', '.join(_INSPECT_STATES)}")
+        provider_id = _inspection_str(args, "provider_id")
+        limit = _inspection_int(args, "limit", 20, 1, 100)
+        offset = _inspection_int(args, "offset", 0, 0, None)
+        return _inspect_list_sandboxes(store, tenant_id, status=status, provider_id=provider_id, limit=limit, offset=offset)
+    if name == "get_run_artifacts":
+        sandbox_id = _inspection_str(args, "sandbox_id")
+        job_id = _inspection_str(args, "job_id")
+        if sandbox_id is None and job_id is None:
+            raise ValueError("Provide sandbox_id or job_id")
+        return _inspect_run_artifacts(store, tenant_id, sandbox_id=sandbox_id, job_id=job_id)
+    sandbox_id = _inspection_str(args, "sandbox_id")
+    job_id = _inspection_str(args, "job_id")
+    if (sandbox_id is None) == (job_id is None):
+        raise ValueError("Provide exactly one of sandbox_id or job_id")
+    limit = _inspection_int(args, "limit", 50, 1, 200)
+    offset = _inspection_int(args, "offset", 0, 0, None)
+    return _inspect_route_audit(store, tenant_id, sandbox_id=sandbox_id, job_id=job_id, limit=limit, offset=offset)
 
 
 def is_production_env() -> bool:

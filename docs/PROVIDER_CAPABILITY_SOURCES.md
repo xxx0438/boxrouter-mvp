@@ -29,6 +29,23 @@ cross-check.
 
 openbot-hub/openbot (PolyForm Noncommercial) was not used.
 
+## Deny-all egress sources (2027-01-02)
+
+These pages were read for network controls. A provider is marked `supports_egress_policy` only when the adapter applies the documented block and can confirm it. None of these controls was live-verified in this change.
+
+| Provider | Control | Source |
+| --- | --- | --- |
+| E2B | `allow_internet_access=false` equals deny all; GET sandbox returns `allowInternetAccess` | https://docs.e2b.dev/network/internet-access and https://docs.e2b.dev/api-reference/sandboxes/get-sandbox |
+| Daytona | v2 `network_policy.block_all`; GET `/sandboxes/{id}/network-policy` | https://www.daytona.com/docs/network-limits |
+| Modal | `block_network=True` blocks outbound connections | https://modal.com/docs/guide/sandbox-networking |
+| Vercel Sandbox | `deny-all` blocks outbound traffic including DNS | https://vercel.com/docs/sandbox/concepts/firewall |
+| Beam | `block_network=True` | https://docs.beam.cloud/v2/sandbox/networking |
+| Koyeb | SDK `block_network=True` | https://github.com/koyeb/koyeb-python-sdk/blob/main/docs/sandbox.md |
+| Riza | network access blocked by default unless `http.allow` is set | https://docs.riza.io/interpreters/python |
+| Blaxel | domain filtering is public preview and depends on proxy enforcement | https://docs.blaxel.ai/Sandboxes/Proxy-domains |
+| Fly Sprites | network policy API documents allow rules; deny-all confirmation was not established | https://docs.fly.io/sprites/api/network-policy/set-network-policy |
+| Morph Cloud | no deny-all control found in the start-instance API | https://cloud.morph.so/docs/api-reference/start-instance-instance-post |
+
 ## Declared vs measured
 
 - Every cloud fact in the catalog is **declared**. No E2B, Daytona or Modal

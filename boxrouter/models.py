@@ -163,6 +163,8 @@ class CapabilitySpec(CompatBaseModel):
     supports_warm_reuse: bool = True
     supports_untrusted_code: bool = False
     supports_egress_policy: bool = False
+    # Allowlist enforcement is separate. deny_all support does not imply allowlist support.
+    supports_egress_allowlist: bool = False
 
     @property
     def pause_resume(self) -> bool:

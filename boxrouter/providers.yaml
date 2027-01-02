@@ -177,7 +177,7 @@ providers:
       supports_public_ports: true
       supports_warm_reuse: true
       supports_untrusted_code: true
-      supports_egress_policy: false
+      supports_egress_policy: true
     limits:
       max_concurrent: 20
       max_duration_sec: 3600
@@ -212,7 +212,7 @@ providers:
     enabled: true
     simulation: false
     priority: 65
-    endpoint: "https://app.daytona.io/api"
+    endpoint: "https://api.daytona.com"
     api_key_env: "DAYTONA_API_KEY"
     os: linux
     # Default Daytona sandbox class is a Linux container (daytona.io/docs sandboxes);
@@ -234,7 +234,7 @@ providers:
       supports_public_ports: true
       supports_warm_reuse: true
       supports_untrusted_code: true
-      supports_egress_policy: false
+      supports_egress_policy: true
     limits:
       max_concurrent: 25
       max_duration_sec: 14400
@@ -289,7 +289,7 @@ providers:
       supports_public_ports: true
       supports_warm_reuse: true
       supports_untrusted_code: true
-      supports_egress_policy: false
+      supports_egress_policy: true
     limits:
       max_concurrent: 50
       max_duration_sec: 86400
@@ -315,3 +315,255 @@ providers:
       max_free_concurrent: 10
     privacy_zones: ["public_cloud"]
     sla_uptime: 0.9995
+
+  - id: vercel
+    maturity_tier: experimental
+    name: "Vercel Sandbox"
+    adapter: vercel
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 55
+    endpoint: "https://api.vercel.com"
+    api_key_env: "VERCEL_TOKEN"
+    os: linux
+    isolation: microvm
+    region: iad1
+    hardware: {max_vcpu: 8, max_ram_gb: 16, gpu_types: [], cold_start_ms: 400}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: true, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 10, max_duration_sec: 2700}
+    pricing: {vcpu_hour_usd: 0.128, ram_gb_hour_usd: 0.0212, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: fly_sprites
+    maturity_tier: experimental
+    name: "Fly.io Sprites"
+    adapter: fly_sprites
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 54
+    endpoint: "https://api.sprites.dev"
+    api_key_env: "SPRITES_TOKEN"
+    os: linux
+    isolation: microvm
+    region: iad
+    hardware: {max_vcpu: 16, max_ram_gb: 32, gpu_types: [], cold_start_ms: 500}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: false, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: true, supports_warm_reuse: true, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 10, max_duration_sec: 14400}
+    pricing: {vcpu_hour_usd: 0.0385, ram_gb_hour_usd: 0.021875, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: blaxel
+    maturity_tier: experimental
+    name: "Blaxel Sandboxes"
+    adapter: blaxel
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 53
+    endpoint: "https://api.blaxel.ai"
+    api_key_env: "BL_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us-was-1
+    hardware: {max_vcpu: 8, max_ram_gb: 16, gpu_types: [], cold_start_ms: 300}
+    capabilities: {supports_pause_resume: true, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: true, supports_warm_reuse: true, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 10, max_duration_sec: 86400}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0414, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: beam
+    maturity_tier: experimental
+    name: "Beam Sandboxes"
+    adapter: beam
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 52
+    endpoint: "https://app.beam.cloud"
+    api_key_env: "BEAM_TOKEN"
+    os: linux
+    isolation: container
+    region: us
+    hardware: {max_vcpu: 8, max_ram_gb: 16, gpu_types: [], cold_start_ms: 550}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: true, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 10, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.05, ram_gb_hour_usd: 0.01, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: koyeb
+    maturity_tier: experimental
+    name: "Koyeb Sandboxes"
+    adapter: koyeb
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 51
+    endpoint: "https://app.koyeb.com"
+    api_key_env: "KOYEB_API_TOKEN"
+    os: linux
+    isolation: microvm
+    region: na
+    hardware: {max_vcpu: 8, max_ram_gb: 16, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: true, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 10, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: morph
+    maturity_tier: experimental
+    name: "Morph Cloud"
+    adapter: morph
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 40
+    endpoint: "https://cloud.morph.so/api"
+    api_key_env: "MORPH_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 8, max_ram_gb: 16, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: true, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: true, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: riza
+    maturity_tier: experimental
+    name: "Riza Code Interpreter"
+    adapter: riza
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 39
+    endpoint: "https://api.riza.io"
+    api_key_env: "RIZA_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 2, max_ram_gb: 4, gpu_types: [], cold_start_ms: 400}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 10, max_duration_sec: 600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: together
+    maturity_tier: experimental
+    name: "Together Code Interpreter"
+    adapter: together
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 38
+    endpoint: "https://api.together.xyz/v1"
+    api_key_env: "TOGETHER_API_KEY"
+    os: linux
+    isolation: container
+    region: us
+    hardware: {max_vcpu: 2, max_ram_gb: 4, gpu_types: [], cold_start_ms: 400}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: true, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 10, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.03, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: northflank
+    maturity_tier: experimental
+    name: "Northflank Sandboxes"
+    adapter: northflank
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 37
+    endpoint: "https://api.northflank.com"
+    api_key_env: "NF_API_TOKEN"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 1000}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: false, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: codesandbox
+    maturity_tier: experimental
+    name: "CodeSandbox SDK"
+    adapter: codesandbox
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 36
+    endpoint: "https://api.codesandbox.io"
+    api_key_env: "CSB_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: true, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: true, supports_warm_reuse: true, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: aws_agentcore
+    maturity_tier: experimental
+    name: "AWS Bedrock AgentCore Code Interpreter"
+    adapter: aws_agentcore
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 35
+    endpoint: "https://bedrock-agentcore.us-east-1.amazonaws.com"
+    api_key_env: "AWS_ACCESS_KEY_ID"
+    os: linux
+    isolation: microvm
+    region: us-east-1
+    hardware: {max_vcpu: 2, max_ram_gb: 4, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: true, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 28800}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: azure_sessions
+    maturity_tier: experimental
+    name: "Azure Container Apps dynamic sessions"
+    adapter: azure_sessions
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 34
+    endpoint: ""
+    api_key_env: "AZURE_SESSION_TOKEN"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 2, max_ram_gb: 4, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: true, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99

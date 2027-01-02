@@ -29,7 +29,24 @@ from boxrouter.models import (
 from boxrouter.policy import EgressMode, EgressPolicy, PolicyViolationError, TenantPolicyRule
 from tests.test_v04_gate_c_parity_and_pool import TrackingBatchAndPauseAdapter
 
-REAL_KEYS = {"E2B_API_KEY": "k1", "DAYTONA_API_KEY": "k2", "MODAL_TOKEN_ID": "k3", "MODAL_TOKEN_SECRET": "s3"}
+REAL_KEYS = {
+    "E2B_API_KEY": "k1",
+    "DAYTONA_API_KEY": "k2",
+    "MODAL_TOKEN_ID": "k3",
+    "MODAL_TOKEN_SECRET": "s3",
+    "VERCEL_TOKEN": "k4",
+    "SPRITES_TOKEN": "k5",
+    "BL_API_KEY": "k6",
+    "BEAM_TOKEN": "k7",
+    "KOYEB_API_TOKEN": "k8",
+    "MORPH_API_KEY": "k9",
+    "RIZA_API_KEY": "k10",
+    "TOGETHER_API_KEY": "k11",
+    "NF_API_TOKEN": "k12",
+    "CSB_API_KEY": "k13",
+    "AWS_ACCESS_KEY_ID": "k14",
+    "AZURE_SESSION_TOKEN": "k15",
+}
 
 
 class TimedSpy(TrackingBatchAndPauseAdapter):
@@ -50,9 +67,21 @@ class TimedSpy(TrackingBatchAndPauseAdapter):
         )
 
 
+def disable_catalog_egress_claims(router) -> None:
+    """Keep older fail-closed regressions on the pre-enforcement catalog.
+
+    Those tests assert that deny_all rejects a provider whose adapter cannot
+    enforce egress. The live catalog now marks some providers as enforcing;
+    this helper restores the unenforced flag on one test router only.
+    """
+    for spec in router.registry.list_specs(enabled_only=False):
+        spec.capabilities.supports_egress_policy = False
+
+
 def _router(tmp_path, name="r.db"):
     r = BoxRouter(db_path=str(tmp_path / name), allow_simulated_cloud=False, enable_ttl_reaper=False)
     r.registry.apply_overrides({"docker_local": {"enabled": False}})
+    disable_catalog_egress_claims(r)
     return r
 
 
@@ -120,7 +149,8 @@ def test_caller_may_raise_floor_above_profile(tmp_path):
             )
             plan = r.plan_batch(req)
             assert plan.unallocated_calls == 0
-            assert {s.provider_id for s in plan.shards} == {"e2b"}
+            assert plan.shards
+            assert all(s.provider_id not in {"local_process", "docker_local", "daytona", "modal"} for s in plan.shards)
         finally:
             r.close()
 

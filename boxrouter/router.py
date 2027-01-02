@@ -112,6 +112,18 @@ ADAPTER_OPERATIONS: Dict[str, Dict[str, Optional[str]]] = {
     "e2b": {"pause": "memory", "snapshot": None},
     "daytona": {"pause": "stop", "snapshot": None},
     "modal": {"pause": None, "snapshot": None},
+    "vercel": {"pause": None, "snapshot": None},
+    "blaxel": {"pause": None, "snapshot": None},
+    "fly_sprites": {"pause": None, "snapshot": None},
+    "morph": {"pause": None, "snapshot": None},
+    "riza": {"pause": None, "snapshot": None},
+    "together": {"pause": None, "snapshot": None},
+    "beam": {"pause": None, "snapshot": None},
+    "koyeb": {"pause": None, "snapshot": None},
+    "northflank": {"pause": None, "snapshot": None},
+    "codesandbox": {"pause": None, "snapshot": None},
+    "aws_agentcore": {"pause": None, "snapshot": None},
+    "azure_sessions": {"pause": None, "snapshot": None},
 }
 
 _CAP_ALIASES = {
@@ -131,7 +143,11 @@ def adapter_operations(spec: ProviderSpec) -> Dict[str, Optional[str]]:
     return ADAPTER_OPERATIONS.get(spec.adapter, {"pause": None, "snapshot": None})
 
 
-_CLOUD_ADAPTERS = ("e2b", "daytona", "modal")
+_CLOUD_ADAPTERS = (
+    "e2b", "daytona", "modal", "vercel", "blaxel", "fly_sprites", "morph",
+    "riza", "together", "beam", "koyeb", "northflank", "codesandbox",
+    "aws_agentcore", "azure_sessions",
+)
 
 
 def simulated_cloud_runtime(spec: ProviderSpec) -> bool:
@@ -590,6 +606,16 @@ class WorkloadAwareRouter:
         # availability
         if not spec.enabled:
             reasons.append("provider_disabled")
+        # A cloud list price of zero means the rate was not recorded. Do not let
+        # that look cheaper than a sourced price unless the caller named the provider.
+        if (
+            spec.tier == ProviderTier.CLOUD_MANAGED
+            and float(spec.pricing.vcpu_hour_usd) == 0.0
+            and float(spec.pricing.ram_gb_hour_usd) == 0.0
+            and float(spec.pricing.per_invocation_usd) == 0.0
+            and spec.id not in ((request.metadata or {}).get("boxrouter_named_providers") or [])
+        ):
+            reasons.append("list_price_not_recorded")
         if request.allow_providers is not None and spec.id not in request.allow_providers:
             reasons.append("not_in_allow_providers")
         if spec.id in request.deny_providers:

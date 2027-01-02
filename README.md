@@ -1,3 +1,69 @@
+# BoxRouter
+
+BoxRouter is not affiliated with boxrouter.ai. The PyPI distribution is `boxrouter-oss` because the name `boxrouter` on PyPI belongs to that unrelated project. The import package and CLI remain `boxrouter`.
+
+## Provider support
+
+Status is **mock-tested** unless a row says otherwise. No cloud provider in this change was live-verified here. `deny-all` means the adapter applies the provider's documented block-all setting and rejects the sandbox if that setting cannot be confirmed. Allowlists are not claimed.
+
+| Provider | Adapter | Create / exec / files | Snapshot / pause | Egress enforcement | Status |
+| --- | --- | --- | --- | --- | --- |
+| Local process | local | yes / yes / yes | snapshot / no | no | mock-tested (local) |
+| Docker | docker | yes / yes / yes | snapshot / pause | container `--network=none`, not accepted for untrusted code | mock-tested (local) |
+| E2B | e2b | yes / yes / yes | no / pause | deny-all via `allow_internet_access=false` | mock-tested |
+| Daytona | daytona | yes / yes / yes | no / stop-start | deny-all via v2 `network_policy.block_all` | mock-tested |
+| Modal | modal | yes / yes / yes | no / no | deny-all via `block_network=True` | mock-tested |
+| Vercel Sandbox | vercel | yes / yes / yes | no / no | deny-all via `networkPolicy: deny-all` | mock-tested |
+| Fly.io Sprites | fly_sprites | yes / yes / yes | no / no | no documented deny-all confirmation | mock-tested |
+| Blaxel | blaxel | yes / yes / yes | no / no | domain filters are preview and proxy-based | mock-tested |
+| Beam | beam | yes / yes / yes | no / no | deny-all via SDK `block_network` | mock-tested |
+| Koyeb | koyeb | yes / yes / yes | no / no | deny-all via SDK `block_network` | mock-tested |
+| Morph Cloud | morph | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
+| Riza | riza | yes / yes / yes | no / no | network blocked by default | mock-tested |
+| Together Code Interpreter | together | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
+| Northflank | northflank | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
+| CodeSandbox | codesandbox | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
+| AWS AgentCore Code Interpreter | aws_agentcore | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
+| Azure dynamic sessions | azure_sessions | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
+| Runloop | — | — | — | — | not supported: official docs say the service wound down and transition support ended 2026-11-13 |
+| Cloudflare Sandbox | — | — | — | — | not supported: requires a deployed Worker, not a standalone API-key sandbox |
+| Replit | — | — | — | — | not supported: no public sandbox exec API confirmed for this router |
+| Fly Machines | — | — | — | — | not supported: general VM API; Sprites is the agent-sandbox product |
+| Google Agent Engine code execution | — | — | — | — | not supported in this change: requires a Gemini platform instance and Google credentials, not a single API key |
+| Alibaba FC Agent Sandbox | — | — | — | — | not supported as a separate adapter: E2B-compatible, but deny-all compatibility was not confirmed |
+| Tencent Agent Runtime | — | — | — | — | not supported as a separate adapter: E2B-compatible, but deny-all compatibility was not confirmed |
+| Volcano Engine AgentKit | — | — | — | — | not supported: signed OpenAPI, not a single sandbox API key |
+| Self-hosted Firecracker / gVisor / Kata | — | — | — | — | not supported: no bundled runtime; use the Docker adapter for local containers |
+
+## Quickstart
+
+No cloud account is required.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install boxrouter-oss
+python3 - << 'PY'
+from boxrouter import BoxRouter, EgressMode, EgressPolicy, SandboxRequest, TenantPolicyRule
+router = BoxRouter(db_path=":memory:", enable_ttl_reaper=False)
+router.policy.set_tenant_policy(
+    "default",
+    TenantPolicyRule(default_egress=EgressPolicy(mode=EgressMode.UNRESTRICTED)),
+)
+with router.spawn(SandboxRequest(allow_providers=["local_process"], timeout_sec=30)) as box:
+    print(box.provider_id, box.exec("echo boxrouter-ok").stdout.strip())
+router.close()
+PY
+```
+
+Default tenant egress is deny-all. Untrusted code runs only on a provider whose adapter enforces deny-all. To use a cloud provider, set its key, for example `export E2B_API_KEY=...` and optionally `pip install 'boxrouter-oss[e2b]'`. A missing key fails with the environment variable name. If a provider cannot enforce deny-all, BoxRouter rejects the untrusted request and says so.
+
+Install from a local wheel:
+
+```bash
+pip install dist/boxrouter_oss-1.0.0-py3-none-any.whl
+```
+
 # BoxRouter v0.8 — Security & Runtime Governance
 
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/xxx0438/boxrouter-mvp)

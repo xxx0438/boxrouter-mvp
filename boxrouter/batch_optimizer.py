@@ -589,6 +589,14 @@ class BatchCostOptimizer:
         for spec in self.registry.list_specs(enabled_only=True):
             if not self.registry.is_available(spec.id):
                 continue
+            if (
+                spec.tier == ProviderTier.CLOUD_MANAGED
+                and float(spec.pricing.vcpu_hour_usd) == 0.0
+                and float(spec.pricing.ram_gb_hour_usd) == 0.0
+                and float(spec.pricing.per_invocation_usd) == 0.0
+                and (not group.allow_providers or spec.id not in group.allow_providers)
+            ):
+                continue
             if group.allow_providers is not None and spec.id not in group.allow_providers:
                 continue
             if spec.id in group.deny_providers:
@@ -654,6 +662,14 @@ class BatchCostOptimizer:
                     reasons.append("not_in_allow_providers")
                 if spec.id in group.deny_providers:
                     reasons.append("in_deny_providers")
+                if (
+                    spec.tier.value == "cloud_managed"
+                    and float(spec.pricing.vcpu_hour_usd) == 0.0
+                    and float(spec.pricing.ram_gb_hour_usd) == 0.0
+                    and float(spec.pricing.per_invocation_usd) == 0.0
+                    and (not group.allow_providers or spec.id not in group.allow_providers)
+                ):
+                    reasons.append("list_price_not_recorded")
                 if group.privacy_zone not in spec.privacy_zones:
                     reasons.append(f"privacy_zone_unsupported({group.privacy_zone.value})")
                 if untrusted_code and (

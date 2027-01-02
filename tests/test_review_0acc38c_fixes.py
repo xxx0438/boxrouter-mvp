@@ -49,6 +49,8 @@ class TimedSpy(TrackingBatchAndPauseAdapter):
 def _router(tmp_path, name="r.db"):
     r = BoxRouter(db_path=str(tmp_path / name), allow_simulated_cloud=False, enable_ttl_reaper=False)
     r.registry.apply_overrides({"docker_local": {"enabled": False}})
+    from tests.test_review_bb23abe_fixes import disable_catalog_egress_claims
+    disable_catalog_egress_claims(r)
     return r
 
 

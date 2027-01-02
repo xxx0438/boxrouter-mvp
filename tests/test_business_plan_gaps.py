@@ -59,6 +59,8 @@ class TestBusinessPlanGaps(unittest.TestCase):
         self._tmpdir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self._tmpdir.name, "bp_test.db")
         self.router = BoxRouter(db_path=self.db_path, enable_ttl_reaper=False)
+        from tests.test_review_bb23abe_fixes import disable_catalog_egress_claims
+        disable_catalog_egress_claims(self.router)
 
     def tearDown(self) -> None:
         self.router.close()

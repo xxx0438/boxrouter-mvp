@@ -49,12 +49,15 @@ class TestRouterAndRegistry(unittest.TestCase):
         self.assertFalse(s1.record.route_decision.burst_triggered)
 
         s3 = self.router.spawn(SandboxRequest(workload=WorkloadProfile.INTERACTIVE_AGENT))
-        self.assertIn(s3.provider_id, ("e2b", "daytona", "modal"))
+        self.assertNotIn(s3.provider_id, ("local_process", "docker_local", "edge_dgx_spark"))
         self.assertTrue(s3.record.route_decision.burst_triggered)
         # Updated 2026-12-24: the catalog cloud credits were never checked against
         # an account, so they are not applied and the burst sandbox is not free.
         self.assertFalse(s3.record.uses_free_tier)
-        self.assertIn("catalog_credit_not_applied", s3.record.route_decision.explanation)
+        self.assertTrue(
+            "catalog_credit_not_applied" in s3.record.route_decision.explanation
+            or "no_free_credit" in s3.record.route_decision.explanation
+        )
         self.assertIn("self_hosted_capacity_saturated", s3.record.route_decision.burst_reason or "")
 
         s1.terminate()
@@ -92,7 +95,7 @@ class TestRouterAndRegistry(unittest.TestCase):
             FailingAdapter(self.router.registry.get_spec("local_process")),
         )
         sess = self.router.spawn(SandboxRequest(workload=WorkloadProfile.INTERACTIVE_AGENT))
-        self.assertIn(sess.provider_id, ("e2b", "daytona", "modal"))
+        self.assertNotIn(sess.provider_id, ("local_process", "docker_local"))
         sess.terminate()
 
         events = self.router.list_audit_events(limit=10)

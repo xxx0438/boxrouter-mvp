@@ -105,7 +105,8 @@ def test_route_and_explain_route_untrusted_task_type(tmp_path):
         try:
             # Low-level router.route applies isolation only (no tenant egress).
             d = r.router.route(SandboxRequest(task_type=UE))
-            assert d.selected_provider == "e2b"
+            assert d.selected_provider is not None
+            assert "e2b" in {d.selected_provider, *d.fallback_chain}
             assert not {d.selected_provider, *d.fallback_chain} & {"local_process", "daytona", "modal"}
             # explain_route applies tenant policy: default deny_all + no egress support → reject.
             d = r.explain_route(SandboxRequest(task_type=UE))

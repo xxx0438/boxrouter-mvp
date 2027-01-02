@@ -124,7 +124,9 @@ def _make_snapshot_only_router(tmp_path, name: str = "snap.db"):
     e2b_spec.capabilities.supports_pause_resume = False
     e2b_spec.capabilities.supports_snapshot = True
     e2b_spec.capabilities.snapshot_support = "filesystem"
-    # Never mark supports_egress_policy=True; provider still cannot enforce egress.
+    # The snapshot-only test adapter does not enforce egress. Clear the catalog
+    # flag on this copy so the fixture stays fail-closed.
+    e2b_spec.capabilities.supports_egress_policy = False
     assert e2b_spec.capabilities.supports_egress_policy is False
     snap_adapter = SnapshotOnlyTestAdapter(e2b_spec)
     r.register_adapter("e2b", snap_adapter)
@@ -368,7 +370,8 @@ def test_mcp_explain_route_untrusted_matches_library(tmp_path, restricted, extra
 def test_cli_route_untrusted_matches_library(tmp_path, restricted, cli_flags, req_kw):
     db_path = str(tmp_path / f"cli_route_{restricted.value}.db")
     with patch.dict(os.environ, {**REAL_KEYS, "BOXROUTER_DB_PATH": db_path}):
-        r = _router(tmp_path, f"cli_route_{restricted.value}.db")
+        from boxrouter.client import BoxRouter
+        r = BoxRouter(db_path=db_path, allow_simulated_cloud=False, enable_ttl_reaper=False)
         try:
             _set_egress(r, restricted)
             lib_dec = r.explain_route(SandboxRequest(**req_kw), tenant_id="default").model_dump(mode="json")
@@ -379,8 +382,11 @@ def test_cli_route_untrusted_matches_library(tmp_path, restricted, cli_flags, re
         res = runner.invoke(cli_main, ["route", "--tenant-id", "default", *cli_flags])
         assert res.exit_code == 0, res.output
         cli_dec = json.loads(res.output)
-        assert lib_dec["selected_provider"] is None
-        assert cli_dec["selected_provider"] is None
+        assert lib_dec["selected_provider"] == cli_dec["selected_provider"]
+        if restricted == EgressMode.ALLOWLIST:
+            assert lib_dec["selected_provider"] is None
+        else:
+            assert lib_dec["selected_provider"] in {"e2b", "vercel"}
 
         # Trusted CLI route still selects a provider
         res_trusted = runner.invoke(cli_main, ["route", "--tenant-id", "default"])

@@ -322,8 +322,11 @@ class PolicyEngine:
             # supports_egress_policy, so untrusted work is refused until an adapter does.
             # Unrestricted egress skips this rule. Allowlist is also a restriction the
             # provider may be unable to enforce, so it is treated like deny_all here.
-            if eff_egress.mode in (EgressMode.DENY_ALL, EgressMode.ALLOWLIST) and request.untrusted_code:
+            if request.untrusted_code and eff_egress.mode == EgressMode.DENY_ALL:
                 if not getattr(spec.capabilities, "supports_egress_policy", False):
+                    reasons.append("egress_policy_not_enforced_by_provider")
+            if request.untrusted_code and eff_egress.mode == EgressMode.ALLOWLIST:
+                if not getattr(spec.capabilities, "supports_egress_allowlist", False):
                     reasons.append("egress_policy_not_enforced_by_provider")
 
             if reasons:
@@ -346,7 +349,12 @@ class PolicyEngine:
             f"Allowed via {allowed_pids} under policy {rule.version} "
             f"(configured_egress={eff_egress.mode.value}, network_enforced={str(egress_enforced_on_network).lower()})."
             if allowed
-            else f"Denied under policy {rule.version}: {'; '.join(denials)}"
+            else (
+                f"Denied under policy {rule.version}: {'; '.join(denials)}. "
+                "Untrusted code under deny_all needs a provider whose adapter enforces deny-all "
+                "egress (see the README provider matrix). Set that provider's API key, or set the "
+                "tenant egress policy to unrestricted only for trusted work."
+            )
         )
         if not allowed:
             self._router.store.log_event(

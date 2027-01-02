@@ -70,6 +70,8 @@ def test_profile_template_is_provider_specific():
 
 def test_profile_cannot_relax_tenant_deny_all():
     br = BoxRouter(db_path=":memory:", enable_ttl_reaper=False)
+    from tests.test_review_bb23abe_fixes import disable_catalog_egress_claims
+    disable_catalog_egress_claims(br)
     try:
         assert br.policy.get_tenant_policy("default").default_egress.mode == EgressMode.DENY_ALL
         prof = EnvironmentProfile(
@@ -111,6 +113,8 @@ def test_shadow_and_conformance_rest_keep_deny_all():
         api_keys={"k": "default"},
         run_mode="all-in-one",
     )
+    from tests.test_review_bb23abe_fixes import disable_catalog_egress_claims
+    disable_catalog_egress_claims(app.state.router)
     with TestClient(app) as client:
         headers = {"X-API-Key": "k"}
         shadow = client.post(

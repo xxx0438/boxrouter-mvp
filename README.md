@@ -135,6 +135,6 @@ BoxRouter's adapter supports.
 
 ## License
 
-Copyright (C) 2026 MachineryAEO. Licensed under the GNU Affero General Public License v3.0 only. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Copyright (C) 2026 Yizhi Liu. Licensed under the GNU Affero General Public License v3.0 only. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 Earlier versions remain under the license they were released with: versions published under MIT stay under MIT, and versions released under the Personal Use, Noncommercial license stay under that license. From this change onward, the license is AGPL-3.0-only.

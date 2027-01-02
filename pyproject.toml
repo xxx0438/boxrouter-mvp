@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "boxrouter-oss"
-version = "1.0.0"
-description = "Provider-neutral Agent Sandbox Control Plane (v0.8: Security & Runtime Governance — Secret Vault, Egress/SSRF Policy, unified Policy Engine & immutable audit trail)."
+version = "1.1.0"
+description = "Provider-neutral sandbox router for AI agents, with policy checks, mock-tested provider adapters, and fail-closed deny-all egress."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"

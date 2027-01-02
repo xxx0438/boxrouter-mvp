@@ -167,7 +167,7 @@ class TestMcpStandards(unittest.TestCase):
             })
             self.assertEqual(resp["result"]["protocolVersion"], ver)
             self.assertEqual(resp["result"]["serverInfo"]["name"], "boxrouter-mcp")
-            self.assertEqual(resp["result"]["serverInfo"]["version"], "1.0.0")
+            self.assertEqual(resp["result"]["serverInfo"]["version"], "1.1.0")
             self.assertEqual(resp["result"]["serverInfo"]["title"], "BoxRouter")
             self.assertIn("instructions", resp["result"])
 

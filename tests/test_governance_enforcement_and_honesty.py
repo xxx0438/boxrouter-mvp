@@ -309,7 +309,11 @@ class TestGovernanceEnforcementAndHonesty(unittest.TestCase):
     def test_egress_claims_are_honest(self) -> None:
         router = BoxRouter(allow_simulated_cloud=False, enable_ttl_reaper=False)
         try:
-            enforcing = {"e2b", "daytona", "modal", "vercel", "beam", "koyeb", "riza"}
+            enforcing = {
+                "e2b", "daytona", "modal", "vercel", "beam", "koyeb", "riza",
+                "freestyle", "hopx", "superserve", "agent37", "instabox", "maritime",
+                "tensorlake", "novita", "microsandbox", "boxlite",
+            }
             for spec in router.registry.list_specs(enabled_only=False):
                 if spec.id in enforcing:
                     self.assertTrue(spec.capabilities.supports_egress_policy, spec.id)

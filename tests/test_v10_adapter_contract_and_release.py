@@ -78,7 +78,7 @@ class TestV10AdapterContractAndRelease(unittest.TestCase):
             self.assertGreaterEqual(len(creds["providers"]), 5)
             doc = run_doctor(br)
             self.assertTrue(doc["healthy"])
-            self.assertEqual(doc["version"], "1.0.0")
+            self.assertEqual(doc["version"], "1.1.0")
         finally:
             br.close()
 
@@ -90,7 +90,7 @@ class TestV10AdapterContractAndRelease(unittest.TestCase):
             run_mode="all-in-one",
         )
         schema = app.openapi()
-        self.assertEqual(schema["info"]["version"], "1.0.0")
+        self.assertEqual(schema["info"]["version"], "1.1.0")
         self.assertIn("/v1/jobs", schema["paths"])
         self.assertIn("/v1/finops/dashboard", schema["paths"])
         self.assertIn("/v1/slo", schema["paths"])
@@ -99,9 +99,9 @@ class TestV10AdapterContractAndRelease(unittest.TestCase):
             r = client.get("/v1/slo", headers={"X-API-Key": "k-admin", "X-Request-Id": "req_trace_123"})
             self.assertEqual(r.status_code, 200)
             self.assertEqual(r.headers.get("X-Request-Id"), "req_trace_123")
-            self.assertEqual(r.headers.get("X-BoxRouter-Version"), "1.0.0")
+            self.assertEqual(r.headers.get("X-BoxRouter-Version"), "1.1.0")
             body = r.json()
-            self.assertEqual(body["version"], "1.0.0")
+            self.assertEqual(body["version"], "1.1.0")
             self.assertTrue(body["live_sli_state"]["db_ok"])
 
             # Non-admin blocked from /v1/admin/doctor; admin allowed

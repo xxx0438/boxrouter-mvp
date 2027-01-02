@@ -1,5 +1,41 @@
 # Provider capability sources (capability scheduler, 2026-12-24)
 
+## Startup and small sandbox providers added in 1.1.0
+
+Facts below were read from the provider's own docs or pricing page on 2027-01-02. A YC batch is recorded only when `ycombinator.com/companies` lists that company. Prices are list rates, not measured invoices. Providers with no recorded list price stay at 0 and are excluded from automatic cost routing unless named.
+
+| Provider | YC batch | Docs | Pricing used | Deny-all |
+| --- | --- | --- | --- | --- |
+| Freestyle | Summer 2024, https://www.ycombinator.com/companies/freestyle | https://www.freestyle.sh/docs/vms and https://www.freestyle.sh/docs/vms/network/firewall | https://www.freestyle.sh/pricing : $0.04032/vCPU-hour, $0.0129/GiB-hour | empty `firewall.rules`, read back from `GET /v5/firewall/rules` |
+| HopX | not listed on ycombinator.com | https://docs.hopx.ai/api/control-plane/create-sandbox | https://www.hopx.ai/pricing/ : $0.000014/vCPU-second, $0.0000045/GiB-second | `internet_access: false`, read back from `GET /v1/sandboxes/{id}` |
+| Superserve | Fall 2026, https://www.ycombinator.com/companies/superserve | https://docs.superserve.ai/sandbox/networking | https://www.superserve.ai/pricing/ : $0.0504/vCPU-hour, $0.0162/GiB-hour | `deny_out: ["0.0.0.0/0"]` with empty `allow_out`, read back from `GET /sandboxes/{id}` |
+| Agent37 | Fall 2026, https://www.ycombinator.com/companies/agent-37 | https://www.agent37.com/docs/agents-api/instance-network | https://www.agent37.com/pricing : $0.0011/vCPU-hour, $0.00096/GB-hour | `network: "deny-all"`, read back from the instance object |
+| InstaBox | Spring 2026, https://www.ycombinator.com/companies/instabox | https://instabox.sh/docs/security/network-policy | https://instabox.sh/docs/account/pricing : $0.004/vCPU-hour, $0.00225/GiB-hour | `networkPolicy.outbound: restricted` with empty allow lists, read back from `GET /v1/machines/{id}` |
+| Maritime | Fall 2026, https://www.ycombinator.com/companies/maritime | https://maritime.sh/docs/networks | no per-hour list rate recorded | `network.internet.mode: none`, confirmed only when read-back mode is `none`, enforcement is `active`, and no private access is allowed |
+| Tensorlake | not listed on ycombinator.com | https://docs.tensorlake.ai/sandboxes/firewalls | no list rate recorded | `allow_internet_access: false` with empty `allow_out`, read back from `network_policy` |
+| Declaw | not listed on ycombinator.com | https://www.npmjs.com/package/@declaw/sdk : official SDK notice says the public platform closed on 2026-10-25 | no list rate recorded | not claimed: adapter disabled |
+| Novita Agent Sandbox | not listed on ycombinator.com | https://docs.novita.ai/guides/sandbox-internet-access | https://docs.novita.ai/guides/sandbox-pricing : $0.03528/vCPU-hour, $0.01152/GiB-hour | `allow_internet_access=false`, read back from sandbox info |
+| microsandbox | Spring 2027, https://www.ycombinator.com/companies/microsandbox | https://docs.microsandbox.dev/networking/overview | https://microsandbox.dev/pricing shared rates: $0.007/vCPU-hour, $0.000375/GiB-hour | network disabled, read back from `spec.network.enabled` or the local sandbox config |
+| BoxLite | not listed on ycombinator.com | https://docs.boxlite.ai/manage-sandbox/network-access and https://docs.boxlite.ai/cloud/rest-api | no list rate recorded | outbound `mode: disabled`, read back from box details or local `info()` |
+| Orgo | Fall 2026, https://www.ycombinator.com/companies/orgo | https://docs.orgo.ai/api-reference/computers/create | no list rate recorded | not claimed: documented egress policy does not guarantee deny-all |
+| Judge0 | not a YC sandbox company | https://ce.judge0.com and https://github.com/judge0/judge0 | no list rate recorded | not claimed |
+| Codapi | not a YC sandbox company | https://github.com/nalgeon/codapi/blob/main/docs/api.md | no list rate recorded | not claimed |
+| Piston | not a YC sandbox company | https://github.com/engineer-man/piston | self-hosted only | not claimed |
+
+Not supported, with the reason recorded from the cited page:
+
+- Scrapybara: https://scrapybara.com says the company now builds Capy, and the old computers-for-agents product is historical. Capy's API creates agent threads, not a standalone sandbox lifecycle.
+- Cua Cloud: https://cua.ai/docs/cua-sdk/guides/cua-cloud-ended says Cua Cloud ended on 18 October 2026. Local and bring-your-own-cloud modes are not a hosted API-key sandbox.
+- Val Town: https://blog.val.town/deprecating-the-run-api says the Run API is disabled for new vals. HTTP vals are user-published endpoints, not a sandbox create API.
+- Piston public API: https://github.com/engineer-man/piston says the public API has been whitelist-only since 15 February 2026. The adapter works only with `PISTON_URL` for a self-hosted instance.
+- Unikraft Cloud sandbox plugin: https://unikraft.com/docs/plugins/sandbox says plugins are part of enterprise plans.
+- OpenHands Cloud: https://docs.openhands.dev/cookbook/start-sandbox documents sandbox create and bash, but managed-cloud deny-all egress is not documented. Enterprise Kubernetes NetworkPolicy is a cluster install, not the hosted API.
+- Replicas: https://docs.replicas.dev/features/api creates coding-agent workspaces from an environment and a message, not a general sandbox.
+- Reason Machines: https://docs.reason.bot documents experimental sandbox targets for approved workers, not a general code sandbox.
+- Arrakis: https://github.com/abshkbh/arrakis is a self-hosted daemon. No hosted public API was found.
+- Capy: https://docs.capy.ai/api-reference/overview is an agent-thread API.
+- Runloop, Cloudflare Sandbox, and Replit remain unsupported for the reasons already listed in the README.
+
 The execution differences used by the scheduler live in
 `boxrouter/provider_capabilities.yaml`. This note records where each fact came
 from, the license of that source, and whether it is declared or measured.

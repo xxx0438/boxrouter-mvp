@@ -62,7 +62,7 @@ def test_latency_is_hard_filter_not_weight(router):
         expected_duration_sec=60,
     )
     base = router.explain_route(req)
-    assert base.selected_provider == "fly_sprites"
+    assert base.selected_provider == "microsandbox"
     assert "e2b" in base.fallback_chain or "modal" in base.fallback_chain
     # Modal is slower to start (420 ms declared). With a 200 ms startup limit it is
     # excluded even though no score could trade it back in.
@@ -202,7 +202,7 @@ def test_routing_strategy_cannot_override_hard_filters(router):
 def test_security_filters_still_apply(router):
     # Default tenant deny_all: untrusted microVM work may use a provider that enforces deny-all.
     d = router.explain_route(SandboxRequest(untrusted_code=True, min_isolation=IsolationLevel.MICROVM))
-    assert d.selected_provider in {"e2b", "vercel"}
+    assert d.selected_provider in {"e2b", "vercel", "microsandbox", "instabox", "novita", "freestyle", "hopx", "superserve"}
     # Low-level route still reports the untrusted-code capability filter.
     d2 = router.router.route(SandboxRequest(untrusted_code=True, min_isolation=IsolationLevel.MICROVM))
     assert "untrusted_code_policy_rejected" in d2.excluded["local_process"]

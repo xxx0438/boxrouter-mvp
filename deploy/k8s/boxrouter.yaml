@@ -28,7 +28,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: boxrouter:1.0.0
+          image: boxrouter:1.1.0
           ports:
             - containerPort: 8080
           envFrom:
@@ -98,7 +98,7 @@ spec:
     spec:
       containers:
         - name: worker
-          image: boxrouter:1.0.0
+          image: boxrouter:1.1.0
           envFrom:
             - configMapRef:
                 name: boxrouter-config

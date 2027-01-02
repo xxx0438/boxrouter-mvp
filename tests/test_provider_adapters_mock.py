@@ -240,7 +240,11 @@ class TestRemoteAdaptersMock(unittest.TestCase):
 
 class TestCatalogHonesty(unittest.TestCase):
     def test_egress_flag_only_on_enforcing_adapters(self):
-        enforcing = {"e2b", "daytona", "modal", "vercel", "beam", "koyeb", "riza"}
+        enforcing = {
+            "e2b", "daytona", "modal", "vercel", "beam", "koyeb", "riza",
+            "freestyle", "hopx", "superserve", "agent37", "instabox", "maritime",
+            "tensorlake", "novita", "microsandbox", "boxlite",
+        }
         for spec in ProviderRegistry().list_specs(enabled_only=False):
             if spec.capabilities.supports_egress_policy:
                 self.assertIn(spec.id, enforcing)

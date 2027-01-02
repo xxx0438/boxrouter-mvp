@@ -90,7 +90,7 @@ class TestServerLifecycleAndErrors(unittest.TestCase):
             warnings.simplefilter("always")
             app = create_app(db_path=":memory:", api_keys={"k1": "t1"})
             with TestClient(app) as client:
-                self.assertEqual(client.get("/health").json()["version"], "1.0.0")
+                self.assertEqual(client.get("/health").json()["version"], "1.1.0")
         messages = [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]
         self.assertFalse([m for m in messages if "on_event" in m], messages)
 

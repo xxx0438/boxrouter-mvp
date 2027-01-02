@@ -115,7 +115,7 @@ def slo_snapshot(router: "BoxRouter") -> Dict[str, Any]:
     ready = router.store.readiness_snapshot()
     finops_dash = router.finops.dashboard(tenant_id=None)
     return {
-        "version": "1.0.0",
+        "version": "1.1.0",
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "sli_definitions": {
             "api_availability": "Percentage of non-5xx control-plane API responses excluding upstream provider outages.",
@@ -150,7 +150,7 @@ def run_doctor(router: "BoxRouter") -> Dict[str, Any]:
     audit = check_audit_integrity(router)
     slo = slo_snapshot(router)
     return {
-        "version": "1.0.0",
+        "version": "1.1.0",
         "healthy": bool(cfg["ok"] and mig["ok"] and audit["ok"] and slo["live_sli_state"]["db_ok"]),
         "config": cfg,
         "migrations": mig,

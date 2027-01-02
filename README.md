@@ -25,6 +25,21 @@ Status is **mock-tested** unless a row says otherwise. No cloud provider in this
 | CodeSandbox | codesandbox | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
 | AWS AgentCore Code Interpreter | aws_agentcore | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
 | Azure dynamic sessions | azure_sessions | yes / yes / yes | no / no | no documented deny-all control | mock-tested |
+| Freestyle (YC S24) | freestyle | yes / yes / yes | no / no | deny-all via empty firewall rules, read back | mock-tested |
+| HopX | hopx | yes / yes / yes | no / no | deny-all via `internet_access=false`, read back | mock-tested |
+| Superserve (YC F26) | superserve | yes / yes / yes | no / no | deny-all via `deny_out: 0.0.0.0/0`, read back | mock-tested |
+| Agent37 (YC F26) | agent37 | yes / yes / yes | no / no | deny-all via `network: deny-all`, read back | mock-tested |
+| InstaBox (YC P26) | instabox | yes / yes / yes | no / no | deny-all via restricted network policy with empty allow lists, read back | mock-tested |
+| Maritime (YC F26) | maritime | yes / yes / yes | no / no | deny-all via internet mode `none`, read back | mock-tested |
+| Tensorlake | tensorlake | yes / yes / yes | no / no | deny-all via `allow_internet_access=false`, read back | mock-tested |
+| Declaw | declaw | yes / yes / yes | no / no | deny-all via `deny_out: 0.0.0.0/0`, read back | mock-tested |
+| Novita Agent Sandbox | novita | yes / yes / yes | no / no | deny-all via `allow_internet_access=false`, read back | mock-tested |
+| microsandbox (YC S27) | microsandbox | yes / yes / yes | no / no | deny-all by disabling the network, read back | mock-tested |
+| BoxLite | boxlite | yes / yes / yes | no / no | deny-all via outbound mode `disabled`, read back | mock-tested |
+| Orgo (YC F26) | orgo | yes / yes / yes | no / no | no documented deny-all guarantee | mock-tested |
+| Judge0 | judge0 | yes / yes / stored files | no / no | no documented deny-all control | mock-tested |
+| Codapi | codapi | yes / yes / stored files | no / no | no documented deny-all control | mock-tested |
+| Piston | piston | yes / yes / stored files | no / no | no documented deny-all control | mock-tested, self-hosted `PISTON_URL` only |
 | Runloop | — | — | — | — | not supported: official docs say the service wound down and transition support ended 2026-11-13 |
 | Cloudflare Sandbox | — | — | — | — | not supported: requires a deployed Worker, not a standalone API-key sandbox |
 | Replit | — | — | — | — | not supported: no public sandbox exec API confirmed for this router |
@@ -34,6 +49,17 @@ Status is **mock-tested** unless a row says otherwise. No cloud provider in this
 | Tencent Agent Runtime | — | — | — | — | not supported as a separate adapter: E2B-compatible, but deny-all compatibility was not confirmed |
 | Volcano Engine AgentKit | — | — | — | — | not supported: signed OpenAPI, not a single sandbox API key |
 | Self-hosted Firecracker / gVisor / Kata | — | — | — | — | not supported: no bundled runtime; use the Docker adapter for local containers |
+| Scrapybara | — | — | — | — | not supported: scrapybara.com says the company now builds Capy, and the computers-for-agents product is historical |
+| Capy | — | — | — | — | not supported: the public API creates agent threads, not a standalone sandbox lifecycle |
+| Cua Cloud | — | — | — | — | not supported: Cua docs say Cua Cloud ended on 2026-10-18 |
+| Val Town | — | — | — | — | not supported: the Run API is disabled for new vals, and HTTP vals are not a sandbox create API |
+| Unikraft Cloud sandbox plugin | — | — | — | — | not supported: Unikraft docs say plugins are part of enterprise plans |
+| OpenHands Cloud | — | — | — | — | not supported: managed-cloud deny-all egress is not documented |
+| Replicas | — | — | — | — | not supported: the API creates coding-agent workspaces, not a general sandbox |
+| Reason Machines | — | — | — | — | not supported: sandbox targets are experimental and tied to approved workers |
+| Arrakis | — | — | — | — | not supported: self-hosted daemon with no hosted public API |
+
+The catalog now lists 32 runnable adapters. Sources and YC batches are in `docs/PROVIDER_CAPABILITY_SOURCES.md`.
 
 ## Quickstart
 
@@ -61,12 +87,12 @@ Default tenant egress is deny-all. Untrusted code runs only on a provider whose 
 Install from a local wheel:
 
 ```bash
-pip install dist/boxrouter_oss-1.0.0-py3-none-any.whl
+pip install dist/boxrouter_oss-1.1.0-py3-none-any.whl
 ```
 
 # BoxRouter v0.8 — Security & Runtime Governance
 
-[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/xxx0438/boxrouter-mvp)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/xxx0438/boxrouter-oss)
 
 BoxRouter includes runtime security governance, persisted by default in single-node SQLite and optionally in PostgreSQL when `BOXROUTER_DATABASE_URL` is set: an encrypted **Secret Vault** that redacts exact injected secret values from command output and audit logs, an **advisory Network Egress & SSRF Policy** evaluator (does not intercept live traffic), a persistent **Policy Engine** enforced before execution with Dry-Run/Explain parity, image-digest pinning, and append-only trigger-protected audit export.
 
@@ -182,7 +208,7 @@ BoxRouter's adapter supports.
 
 ## v1.0 — Control Plane
 
-- **Stable `/v1` API & OpenAPI**: Version `1.0.0` OpenAPI export (`boxrouter export-openapi`), `X-Request-Id` & `X-BoxRouter-Version` headers, and `/v1/slo` + `/v1/admin/doctor` operational endpoints.
+- **Stable `/v1` API & OpenAPI**: Version `1.1.0` OpenAPI export (`boxrouter export-openapi`), `X-Request-Id` & `X-BoxRouter-Version` headers, and `/v1/slo` + `/v1/admin/doctor` operational endpoints.
 - **Single-Node Deployment Packaging**: Multi-role `Dockerfile` (`api` / `worker` / `all-in-one`), `docker-compose.yml` (API + Worker sharing one SQLite volume by default; the runtime can instead use PostgreSQL when `BOXROUTER_DATABASE_URL` is set), single-replica Kubernetes manifest (`deploy/k8s/boxrouter.yaml`), and `docs/PRODUCTION_RUNBOOK_v1.0.md`. Not ready for multi-host or commercial production deployment.
 - **Pre-Flight Diagnostic CLI**: `boxrouter doctor`, `boxrouter check-config`, and `boxrouter check-credentials`.
 - **Provider Maturity Tiering & Unified Adapter Contract Tests**: Explicit `ga` / `preview` / `experimental` tiers in `config/providers.yaml` and unified contract test suite covering spawn/exec/file/batch/snapshot/error classification.

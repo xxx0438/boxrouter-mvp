@@ -1,6 +1,6 @@
 {
   "name": "boxrouter",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local stdio MCP server for BoxRouter: sandbox routing, durable batch jobs, stateful sessions, sandbox execution and termination, and read-only inspection.",
   "mcpServers": {
     "boxrouter": {

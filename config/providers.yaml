@@ -567,3 +567,318 @@ providers:
     free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
     privacy_zones: ["public_cloud"]
     sla_uptime: 0.99
+
+  - id: freestyle
+    maturity_tier: experimental
+    name: "Freestyle VMs"
+    adapter: freestyle
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.freestyle.sh"
+    api_key_env: "FREESTYLE_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 32, max_ram_gb: 64, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.04032, ram_gb_hour_usd: 0.0129, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: hopx
+    maturity_tier: experimental
+    name: "HopX Sandboxes"
+    adapter: hopx
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.hopx.dev"
+    api_key_env: "HOPX_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0504, ram_gb_hour_usd: 0.0162, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: superserve
+    maturity_tier: experimental
+    name: "Superserve"
+    adapter: superserve
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.superserve.ai"
+    api_key_env: "SUPERSERVE_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 16, max_ram_gb: 64, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0504, ram_gb_hour_usd: 0.0162, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: agent37
+    maturity_tier: experimental
+    name: "Agent37"
+    adapter: agent37
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.agent37.com"
+    api_key_env: "AGENT37_API_KEY"
+    os: linux
+    isolation: container
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 32, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0011, ram_gb_hour_usd: 0.00096, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: instabox
+    maturity_tier: experimental
+    name: "InstaBox"
+    adapter: instabox
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.instabox.sh"
+    api_key_env: "INSTABOX_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 32, max_ram_gb: 64, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.004, ram_gb_hour_usd: 0.00225, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: maritime
+    maturity_tier: experimental
+    name: "Maritime"
+    adapter: maritime
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.maritime.sh"
+    api_key_env: "MARITIME_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: tensorlake
+    maturity_tier: experimental
+    name: "Tensorlake Sandboxes"
+    adapter: tensorlake
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.tensorlake.ai"
+    api_key_env: "TENSORLAKE_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: declaw
+    maturity_tier: experimental
+    name: "Declaw"
+    adapter: declaw
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.declaw.ai"
+    api_key_env: "DECLAW_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: novita
+    maturity_tier: experimental
+    name: "Novita Agent Sandbox"
+    adapter: novita
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.us-phx-1.sandbox.novita.ai"
+    api_key_env: "NOVITA_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 8, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.03528, ram_gb_hour_usd: 0.01152, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: microsandbox
+    maturity_tier: experimental
+    name: "microsandbox"
+    adapter: microsandbox
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.microsandbox.dev"
+    api_key_env: "MSB_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 32, max_ram_gb: 32, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.007, ram_gb_hour_usd: 0.000375, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: boxlite
+    maturity_tier: experimental
+    name: "BoxLite"
+    adapter: boxlite
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.boxlite.ai"
+    api_key_env: "BOXLITE_API_KEY"
+    os: linux
+    isolation: microvm
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: orgo
+    maturity_tier: experimental
+    name: "Orgo"
+    adapter: orgo
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://www.orgo.ai"
+    api_key_env: "ORGO_API_KEY"
+    os: linux
+    isolation: container
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: judge0
+    maturity_tier: experimental
+    name: "Judge0"
+    adapter: judge0
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://ce.judge0.com"
+    api_key_env: "JUDGE0_API_KEY"
+    os: linux
+    isolation: container
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: codapi
+    maturity_tier: experimental
+    name: "Codapi"
+    adapter: codapi
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: "https://api.codapi.org"
+    api_key_env: "CODAPI_API_KEY"
+    os: linux
+    isolation: container
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99
+
+  - id: piston
+    maturity_tier: experimental
+    name: "Piston (self-hosted)"
+    adapter: piston
+    tier: cloud_managed
+    enabled: true
+    simulation: false
+    priority: 30
+    endpoint: ""
+    api_key_env: ""
+    os: linux
+    isolation: container
+    region: us
+    hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: false}
+    limits: {max_concurrent: 5, max_duration_sec: 3600}
+    pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
+    free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}
+    privacy_zones: ["public_cloud"]
+    sla_uptime: 0.99

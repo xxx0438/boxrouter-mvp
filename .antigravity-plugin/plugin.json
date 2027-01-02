@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "boxrouter",
   "displayName": "BoxRouter",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local stdio MCP server for BoxRouter, a provider-neutral sandbox control plane: routing, batch jobs, stateful sessions, sandbox execution and termination, and read-only inspection. AGPL-3.0.",
   "suggestedPrompts": [
     "List the sandbox providers BoxRouter knows about and show which are healthy",
@@ -12,7 +12,7 @@
   "author": {
     "name": "Yizhi Liu"
   },
-  "repository": "https://github.com/xxx0438/boxrouter-mvp",
+  "repository": "https://github.com/xxx0438/boxrouter-oss",
   "license": "AGPL-3.0-only",
   "keywords": [
     "boxrouter",

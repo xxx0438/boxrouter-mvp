@@ -386,7 +386,9 @@ def test_cli_route_untrusted_matches_library(tmp_path, restricted, cli_flags, re
         if restricted == EgressMode.ALLOWLIST:
             assert lib_dec["selected_provider"] is None
         else:
-            assert lib_dec["selected_provider"] in {"e2b", "vercel"}
+            assert lib_dec["selected_provider"] in {
+                "e2b", "vercel", "microsandbox", "instabox", "novita", "freestyle", "hopx", "superserve",
+            }
 
         # Trusted CLI route still selects a provider
         res_trusted = runner.invoke(cli_main, ["route", "--tenant-id", "default"])

@@ -273,7 +273,7 @@ def create_app(
 
     app = FastAPI(
         title="BoxRouter Control Plane",
-        version="1.0.0",
+        version="1.1.0",
         description="Provider-neutral Agent Sandbox Control Plane (v0.5: tenant-isolated Warm Pool, runnable API/Worker modes, RBAC).",
         lifespan=lifespan,
     )
@@ -283,7 +283,7 @@ def create_app(
         req_id = request.headers.get("X-Request-Id") or f"req_{uuid.uuid4().hex[:12]}"
         response = await call_next(request)
         response.headers["X-Request-Id"] = req_id
-        response.headers["X-BoxRouter-Version"] = "1.0.0"
+        response.headers["X-BoxRouter-Version"] = "1.1.0"
         return response
 
     app.state.router = router
@@ -319,7 +319,7 @@ def create_app(
     def health() -> Dict[str, Any]:
         return {
             "status": "ok",
-            "version": "1.0.0",
+            "version": "1.1.0",
             "run_mode": app.state.run_mode,
             "simulation_enabled": app.state.router.allow_simulated_cloud,
         }

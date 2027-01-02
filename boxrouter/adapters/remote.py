@@ -1175,3 +1175,7 @@ REMOTE_ADAPTERS = {
     "aws_agentcore": AwsAgentCoreAdapter,
     "azure_sessions": AzureSessionsAdapter,
 }
+
+from boxrouter.adapters.startups import STARTUP_ADAPTERS  # noqa: E402
+
+REMOTE_ADAPTERS.update(STARTUP_ADAPTERS)

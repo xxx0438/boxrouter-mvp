@@ -3,7 +3,7 @@
   "info": {
     "title": "BoxRouter Control Plane",
     "description": "Provider-neutral Agent Sandbox Control Plane (v0.5: tenant-isolated Warm Pool, runnable API/Worker modes, RBAC).",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/health": {

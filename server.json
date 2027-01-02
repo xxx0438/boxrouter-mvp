@@ -4,17 +4,17 @@
   "title": "BoxRouter",
   "description": "BoxRouter MCP: sandbox routing, durable batch jobs, sessions, execution, termination, inspection.",
   "repository": {
-    "url": "https://github.com/xxx0438/boxrouter-mvp",
+    "url": "https://github.com/xxx0438/boxrouter-oss",
     "source": "github"
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "boxrouter-oss",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "transport": { "type": "stdio" }
     }
   ],
-  "websiteUrl": "https://github.com/xxx0438/boxrouter-mvp"
+  "websiteUrl": "https://github.com/xxx0438/boxrouter-oss"
 }

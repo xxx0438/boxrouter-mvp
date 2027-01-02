@@ -32,9 +32,9 @@ Status is **mock-tested** unless a row says otherwise. No cloud provider in this
 | InstaBox (YC P26) | instabox | yes / yes / yes | no / no | deny-all via restricted network policy with empty allow lists, read back | mock-tested |
 | Maritime (YC F26) | maritime | yes / yes / yes | no / no | deny-all via internet mode `none`, read back | mock-tested |
 | Tensorlake | tensorlake | yes / yes / yes | no / no | deny-all via `allow_internet_access=false`, read back | mock-tested |
-| Declaw | declaw | yes / yes / yes | no / no | deny-all via `deny_out: 0.0.0.0/0`, read back | mock-tested |
+| Declaw | — | — | — | — | not supported: Declaw public platform closed on 2026-10-25; adapter disabled |
 | Novita Agent Sandbox | novita | yes / yes / yes | no / no | deny-all via `allow_internet_access=false`, read back | mock-tested |
-| microsandbox (YC S27) | microsandbox | yes / yes / yes | no / no | deny-all by disabling the network, read back | mock-tested |
+| microsandbox (YC P27) | microsandbox | yes / yes / yes | no / no | deny-all by disabling the network, read back | mock-tested |
 | BoxLite | boxlite | yes / yes / yes | no / no | deny-all via outbound mode `disabled`, read back | mock-tested |
 | Orgo (YC F26) | orgo | yes / yes / yes | no / no | no documented deny-all guarantee | mock-tested |
 | Judge0 | judge0 | yes / yes / stored files | no / no | no documented deny-all control | mock-tested |
@@ -59,7 +59,7 @@ Status is **mock-tested** unless a row says otherwise. No cloud provider in this
 | Reason Machines | — | — | — | — | not supported: sandbox targets are experimental and tied to approved workers |
 | Arrakis | — | — | — | — | not supported: self-hosted daemon with no hosted public API |
 
-The catalog now lists 32 runnable adapters. Sources and YC batches are in `docs/PROVIDER_CAPABILITY_SOURCES.md`.
+The catalog now lists 31 runnable adapters. Sources and YC batches are in `docs/PROVIDER_CAPABILITY_SOURCES.md`.
 
 ## Quickstart
 
@@ -90,13 +90,13 @@ Install from a local wheel:
 pip install dist/boxrouter_oss-1.1.0-py3-none-any.whl
 ```
 
-# BoxRouter v0.8 — Security & Runtime Governance
+# BoxRouter v1.1.0 — Security & Runtime Governance
 
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/xxx0438/boxrouter-oss)
 
 BoxRouter includes runtime security governance, persisted by default in single-node SQLite and optionally in PostgreSQL when `BOXROUTER_DATABASE_URL` is set: an encrypted **Secret Vault** that redacts exact injected secret values from command output and audit logs, an **advisory Network Egress & SSRF Policy** evaluator (does not intercept live traffic), a persistent **Policy Engine** enforced before execution with Dry-Run/Explain parity, image-digest pinning, and append-only trigger-protected audit export.
 
-## What's New in v0.8
+## Security and governance features (introduced in v0.8)
 
 - **Secret Vault & Runtime Injection (`boxrouter/vault.py`, `/v1/secrets`)**:
   - Encrypts secret values at rest with HMAC-SHA256 authenticated keystream; `jobs`, `tasks`, `sandboxes`, and `audit_events` store only `secret_refs` — never plaintext credentials.
@@ -104,7 +104,7 @@ BoxRouter includes runtime security governance, persisted by default in single-n
 - **Advisory Network Egress & SSRF Policy (`boxrouter/policy.py`, `/v1/policy/egress/check`)**:
   - Evaluates `deny_all`, `allowlist`, and `unrestricted` rules and flags cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254`) and RFC1918/loopback private ranges.
   - Advisory only: `/v1/policy/egress/check` returns policy decisions (`advisory_only: true, enforced_on_network: false`) and does **not** intercept or block live network traffic.
-  - All bundled provider entries report `supports_egress_policy: false` until their adapters actually enforce egress rules.
+  - A provider reports `supports_egress_policy: true` only when its adapter enforces deny-all egress; see the provider support table above.
 - **Persistent Policy Engine & Audit Export (`boxrouter/policy.py`, `/v1/policy/tenant`, `/v1/policy/evaluate`, `/v1/audit/export`)**:
   - Persists tenant rules in the control-plane database (SQLite by default, or PostgreSQL when `BOXROUTER_DATABASE_URL` is set) and enforces resource ceilings, `@sha256:` image-digest pinning, isolation floors, untrusted-code rules, and denied providers before real execution (sandboxes, jobs, batch execute, sessions, and MCP `run_in_sandbox`).
   - On SQLite, `BEFORE UPDATE` / `BEFORE DELETE` / `BEFORE INSERT` triggers guard `audit_events` against in-database modification, deletion, or replacement. On PostgreSQL, equivalent append-only triggers guard the same table. `boxrouter doctor` checks that required triggers exist (and persists any offline trigger-deletion detection in `audit_integrity_incidents` across subsequent opens/restarts until explicitly acknowledged). **Honest limit**: neither SQLite triggers nor persisted incident rows are tamper-proof against a local filesystem owner who can edit the `.db` file directly offline.

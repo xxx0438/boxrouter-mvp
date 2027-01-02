@@ -720,7 +720,7 @@ providers:
     name: "Declaw"
     adapter: declaw
     tier: cloud_managed
-    enabled: true
+    enabled: false
     simulation: false
     priority: 30
     endpoint: "https://api.declaw.ai"
@@ -729,7 +729,7 @@ providers:
     isolation: microvm
     region: us
     hardware: {max_vcpu: 4, max_ram_gb: 8, gpu_types: [], cold_start_ms: 800}
-    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: true, supports_egress_policy: true}
+    capabilities: {supports_pause_resume: false, supports_batch_jobs: false, supports_native_ttl: true, supports_gpu: false, supports_snapshot: false, snapshot_support: none, supports_public_ports: false, supports_warm_reuse: false, supports_untrusted_code: false, supports_egress_policy: false}
     limits: {max_concurrent: 5, max_duration_sec: 3600}
     pricing: {vcpu_hour_usd: 0.0, ram_gb_hour_usd: 0.0, gpu_hour_usd: 0.0, per_invocation_usd: 0.0, min_billable_sec: 1, pause_ram_gb_hour_usd: 0.0, batch_discount_multiplier: 1.0, billing_unit_sec: 1, volume_tiers: []}
     free_tier: {kind: none, remaining_usd: 0.0, max_free_concurrent: 0}

@@ -388,7 +388,7 @@ class Agent37Adapter(_Startup):
             raise AdapterError("Agent37 create returned no instance id")
         if deny:
             got = self._call("GET", f"{self.endpoint}/v1/instances/{quote(sid)}")
-            network = got.get("network", data.get("network"))
+            network = got.get("network")
             confirm_or_destroy(self, sid, network == "deny-all", f"network read back as {network!r}")
         self._upload_initial_files(sid, request)
         return sid
@@ -544,7 +544,7 @@ class MaritimeAdapter(_Startup):
             internet = (net.get("internet") or {}) if isinstance(net, dict) else {}
             mode = internet.get("mode")
             enforcement = net.get("enforcement")
-            confirmed = mode == "none" and enforcement in (None, "active")
+            confirmed = mode == "none" and enforcement == "active" and not net.get("access")
             # enforcement pending is not confirmation that the host applied the policy.
             if enforcement == "pending":
                 confirmed = False
@@ -678,7 +678,7 @@ class TensorlakeAdapter(_Startup):
 
 
 class DeclawAdapter(_Startup):
-    """Declaw sandboxes. Docs: https://docs.declaw.ai/api-reference/overview"""
+    """Declaw sandboxes. Disabled: public platform closed on 2026-10-25. See https://www.npmjs.com/package/@declaw/sdk"""
 
     def _headers(self) -> Dict[str, str]:
         return {"X-API-Key": self.api_key, "Content-Type": "application/json"}
@@ -694,8 +694,12 @@ class DeclawAdapter(_Startup):
             raise
 
     def spawn(self, request: SandboxRequest) -> str:
+        if not self.spec.enabled:
+            raise AdapterError("Declaw is disabled because its public platform closed on 2026-10-25.")
         if self._require_key_or_sim():
             return f"sim_declaw_{self._sim_spawn(request)}"
+        if wants_deny_all(request) and not self.spec.capabilities.supports_egress_policy:
+            raise AdapterError("Declaw cannot enforce deny-all egress. BoxRouter refuses the sandbox.")
         deny = self._guard_egress(request)
         body: Dict[str, Any] = {"template": "base", "timeout": request.timeout_sec}
         if deny:

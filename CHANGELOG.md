@@ -4,8 +4,9 @@
 
 ## 1.1.0
 
-- Add mock-tested adapters for Freestyle (YC S24), HopX, Superserve (YC F26), Agent37 (YC F26), InstaBox (YC P26), Maritime (YC F26), Tensorlake, Declaw, Novita Agent Sandbox, microsandbox (YC S27), BoxLite, Orgo (YC F26), Judge0, Codapi, and self-hosted Piston.
-- Deny-all egress is set and read back for Freestyle, HopX, Superserve, Agent37, InstaBox, Maritime, Tensorlake, Declaw, Novita, microsandbox, and BoxLite. Other new adapters stay fail-closed for untrusted deny-all work.
+- Add mock-tested adapters for Freestyle (YC S24), HopX, Superserve (YC F26), Agent37 (YC F26), InstaBox (YC P26), Maritime (YC F26), Tensorlake, Novita Agent Sandbox, microsandbox (YC P27), BoxLite, Orgo (YC F26), Judge0, Codapi, and self-hosted Piston.
+- Deny-all egress is set and read back for Freestyle, HopX, Superserve, Agent37, InstaBox, Maritime, Tensorlake, Novita, microsandbox, and BoxLite. Other new adapters stay fail-closed for untrusted deny-all work.
+- Declaw is disabled because its public platform closed on 2026-10-25.
 - Unpriced new cloud providers stay out of automatic cost routing unless the caller names them.
 - Repository links now use `xxx0438/boxrouter-oss`. The MCP Registry server name stays `io.github.xxx0438/boxrouter`.
 

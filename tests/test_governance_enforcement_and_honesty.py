@@ -312,7 +312,7 @@ class TestGovernanceEnforcementAndHonesty(unittest.TestCase):
             enforcing = {
                 "e2b", "daytona", "modal", "vercel", "beam", "koyeb", "riza",
                 "freestyle", "hopx", "superserve", "agent37", "instabox", "maritime",
-                "tensorlake", "declaw", "novita", "microsandbox", "boxlite",
+                "tensorlake", "novita", "microsandbox", "boxlite",
             }
             for spec in router.registry.list_specs(enabled_only=False):
                 if spec.id in enforcing:

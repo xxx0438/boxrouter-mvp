@@ -293,7 +293,12 @@ class TestStartupAdapters(unittest.TestCase):
                     return _Resp(payload={"killed": True})
                 return _Resp(payload={})
 
-        adapter = DeclawAdapter(_spec("declaw"))
+        with patch.dict(os.environ, {"DECLAW_API_KEY": "k"}):
+            with self.assertRaises(AdapterError):
+                DeclawAdapter(_spec("declaw")).spawn(_deny())
+        adapter = DeclawAdapter(_spec("declaw").model_copy(deep=True))
+        adapter.spec.enabled = True
+        adapter.spec.capabilities.supports_egress_policy = True
         with patch.dict(os.environ, {"DECLAW_API_KEY": "k"}), patch("httpx.Client", Client):
             sid = adapter.spawn(_deny())
             self.assertEqual(adapter.exec(sid, "true").stdout, "d")

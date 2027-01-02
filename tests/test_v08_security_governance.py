@@ -99,6 +99,8 @@ class TestV08SecurityGovernance(unittest.TestCase):
         with patch.dict(os.environ, {"E2B_API_KEY": "live_k"}):
             router = BoxRouter(allow_simulated_cloud=False, enable_ttl_reaper=False)
             router.registry.apply_overrides({"docker_local": {"enabled": False}})
+            from tests.test_review_bb23abe_fixes import disable_catalog_egress_claims
+            disable_catalog_egress_claims(router)
             router.policy.set_tenant_policy(
                 "tenant_strict",
                 TenantPolicyRule(

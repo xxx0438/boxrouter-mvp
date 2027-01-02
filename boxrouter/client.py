@@ -213,6 +213,9 @@ class BoxRouter:
         from boxrouter.batch_optimizer import apply_untrusted_task_type_security
 
         secured = apply_untrusted_task_type_security(request)
+        secured = secured.model_copy(deep=True)
+        secured.metadata = dict(secured.metadata or {})
+        secured.metadata["boxrouter_named_providers"] = list(request.allow_providers or [])
         pol = self.policy.evaluate(tenant_id=tenant_id, request=secured)
         effective = secured.model_copy(deep=True)
         effective.allow_providers = list(pol.allowed_providers)
@@ -496,6 +499,9 @@ class BoxRouter:
         from boxrouter.batch_optimizer import apply_task_type_security
 
         req = apply_task_type_security(req)
+        req = req.model_copy(deep=True)
+        req.metadata = dict(req.metadata or {})
+        req.metadata["boxrouter_named_providers"] = list(req.allow_providers or [])
 
         # 1. Enforce persisted tenant policy BEFORE routing, capacity reservation, or execution
         policy_dec = self.policy.enforce(tenant_id=tenant_id, request=req)
@@ -738,7 +744,10 @@ class BoxRouter:
                 with self._provider_credentials_context(tenant_id, pid) as byok_secrets:
                     if byok_secrets:
                         raw_secrets = list(raw_secrets) + byok_secrets
-                    with bind_spawn_marker(spawn_marker):
+                    spawn_req = spawn_req.model_copy(deep=True)
+                spawn_req.metadata = dict(spawn_req.metadata or {})
+                spawn_req.metadata["boxrouter_egress_mode"] = self.policy.get_tenant_policy(tenant_id).default_egress.mode.value
+                with bind_spawn_marker(spawn_marker):
                         native_id = adapter.spawn(spawn_req)
                 cold_start_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 self.registry.record_success(pid, cold_start_ms=cold_start_ms)

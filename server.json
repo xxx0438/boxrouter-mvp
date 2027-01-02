@@ -8,5 +8,13 @@
     "source": "github"
   },
   "version": "1.0.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "boxrouter-oss",
+      "version": "1.0.0",
+      "transport": { "type": "stdio" }
+    }
+  ],
   "websiteUrl": "https://github.com/xxx0438/boxrouter-mvp"
 }

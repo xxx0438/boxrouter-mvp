@@ -35,9 +35,10 @@ EGRESS = "egress_policy_not_enforced_by_provider"
 def _spy(tmp_path, name):
     r = _router(tmp_path, name)
     spies = {}
-    for q in ("daytona", "modal", "e2b"):
-        spies[q] = TimedSpy(r.registry.get_spec(q), duration_ms=5)
-        r.register_adapter(q, spies[q])
+    for spec in r.registry.list_specs(enabled_only=False):
+        if spec.api_key_env:
+            spies[spec.id] = TimedSpy(spec, duration_ms=5)
+            r.register_adapter(spec.id, spies[spec.id])
     return r, spies
 
 

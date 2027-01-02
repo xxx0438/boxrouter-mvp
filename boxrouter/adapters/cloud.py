@@ -15,6 +15,13 @@ from typing import Any, Dict, Iterator, List, Optional
 import httpx
 
 from boxrouter.adapters.base import AdapterError, ProviderAdapter
+from boxrouter.adapters.egress import (
+    confirm_or_destroy,
+    policy_is_deny_all,
+    reject_allowlist,
+    wants_allowlist,
+    wants_deny_all,
+)
 from boxrouter.adapters.local import LocalProcessAdapter
 from boxrouter.models import ExecResult, IsolationLevel, ProviderSpec, SandboxRequest
 
@@ -46,7 +53,10 @@ def bind_byok_credentials(
 def _accepts(fn: Any, name: str) -> bool:
     """True when a callable declares parameter ``name`` (SDK versions differ)."""
     try:
-        return name in inspect.signature(fn).parameters
+        params = inspect.signature(fn).parameters
+        if name in params:
+            return True
+        return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     except (TypeError, ValueError):
         return False
 
@@ -180,36 +190,87 @@ class E2BAdapter(BaseCloudAdapter):
             try:
                 # e2b >= 2 creates sandboxes with Sandbox.create(); its constructor
                 # does not accept these arguments.
+                if wants_allowlist(request):
+                    reject_allowlist(self.spec.id)
                 factory = getattr(e2b_mod.Sandbox, "create", None) or e2b_mod.Sandbox
-                sbx = factory(
-                    template=request.metadata.get("e2b_template", "base"),
-                    timeout=request.timeout_sec,
-                    envs=request.env_vars or None,
-                    api_key=self.api_key,
-                )
+                create_kw: Dict[str, Any] = {
+                    "template": request.metadata.get("e2b_template", "base"),
+                    "timeout": request.timeout_sec,
+                    "envs": request.env_vars or None,
+                    "api_key": self.api_key,
+                }
+                deny = wants_deny_all(request)
+                if deny:
+                    if not _accepts(factory, "allow_internet_access"):
+                        raise AdapterError(
+                            "Installed E2B SDK cannot set allow_internet_access, so deny-all egress "
+                            "cannot be enforced. Upgrade e2b (`pip install 'boxrouter-oss[e2b]'`) "
+                            "or use a provider that enforces deny-all."
+                        )
+                    create_kw["allow_internet_access"] = False
+                sbx = factory(**create_kw)
                 native_id = getattr(sbx, "sandbox_id", f"e2b_sdk_{uuid.uuid4().hex[:8]}")
                 with self._lock:
                     self._sdk_handles[native_id] = sbx
+                if deny:
+                    confirmed = False
+                    detail = "allow_internet_access was not read back"
+                    getter = getattr(sbx, "get_info", None)
+                    if callable(getter):
+                        info = getter()
+                        flag = getattr(info, "allow_internet_access", None)
+                        confirmed = flag is False
+                        detail = f"allow_internet_access read back as {flag!r}"
+                    else:
+                        confirmed = self._e2b_internet_disabled(native_id)
+                        detail = "GET sandbox did not report allowInternetAccess=false"
+                    confirm_or_destroy(self, native_id, confirmed, detail)
                 self._upload_initial_files(native_id, request)
                 return native_id
             except Exception as exc:
                 raise AdapterError(f"E2B SDK spawn failed: {exc}") from exc
 
+        if wants_allowlist(request):
+            reject_allowlist(self.spec.id)
+        deny = wants_deny_all(request)
+        body: Dict[str, Any] = {
+            "templateID": request.metadata.get("e2b_template", "base"),
+            "timeout": request.timeout_sec,
+            "envVars": request.env_vars,
+        }
+        if deny:
+            body["allow_internet_access"] = False
         try:
             r = httpx.post(
-                f"{self.endpoint}/sandboxes",
+                f"{self.endpoint}/v2/sandboxes" if deny else f"{self.endpoint}/sandboxes",
                 headers=self._headers(),
-                json={
-                    "templateID": request.metadata.get("e2b_template", "base"),
-                    "timeout": request.timeout_sec,
-                    "envVars": request.env_vars,
-                },
+                json=body,
                 timeout=30.0,
             )
+            if deny and r.status_code == 404:
+                r = httpx.post(f"{self.endpoint}/sandboxes", headers=self._headers(), json=body, timeout=30.0)
             r.raise_for_status()
-            return r.json()["sandboxID"]
+            native_id = r.json()["sandboxID"]
         except httpx.HTTPError as exc:
             raise AdapterError(f"E2B REST spawn failed: {exc}") from exc
+        if deny:
+            confirm_or_destroy(
+                self,
+                native_id,
+                self._e2b_internet_disabled(native_id),
+                "GET sandbox did not report allowInternetAccess=false",
+            )
+        return native_id
+
+    def _e2b_internet_disabled(self, sandbox_id: str) -> bool:
+        try:
+            r = httpx.get(f"{self.endpoint}/sandboxes/{sandbox_id}", headers=self._headers(), timeout=20.0)
+            r.raise_for_status()
+            data = r.json()
+        except httpx.HTTPError:
+            return False
+        flag = data.get("allowInternetAccess", data.get("allow_internet_access"))
+        return flag is False
 
     def exec(
         self,
@@ -378,20 +439,54 @@ class DaytonaAdapter(BaseCloudAdapter):
     _DEFAULT_IMAGE = "python:3.12-slim"
 
     def _sdk_module(self) -> Optional[Any]:
-        # Prefer the package the daytona extra installs; accept "daytona" too.
+        # Daytona SDK 2.x (package "daytona") exposes the current v2 API through
+        # Daytona().v2 (default https://api.daytona.com). daytona-sdk 0.x and
+        # daytona 0.x talk to the legacy v0 API (https://app.daytona.io/api).
+        mod = self._try_import("daytona")
+        if mod is not None and hasattr(mod, "DEFAULT_V2_API_URL") and hasattr(mod, "Daytona"):
+            return mod
         for name in ("daytona_sdk", "daytona"):
             mod = self._try_import(name)
             if mod is not None and hasattr(mod, "Daytona"):
                 return mod
         return None
 
+    @staticmethod
+    def _is_v2(mod: Any) -> bool:
+        return hasattr(mod, "DEFAULT_V2_API_URL")
+
     def _sdk_client(self, mod: Any) -> Any:
         cfg_cls = getattr(mod, "DaytonaConfig", None)
         if cfg_cls is None:
             if self._byok_bound():
                 raise AdapterError("Daytona SDK cannot take an explicit API key; refusing to use operator credentials")
-            return mod.Daytona()
-        return mod.Daytona(cfg_cls(api_key=self.api_key))
+            root = mod.Daytona()
+        else:
+            root = mod.Daytona(cfg_cls(api_key=self.api_key))
+        return root.v2 if self._is_v2(mod) else root
+
+    def _create_kwargs_v2(self, mod: Any, request: SandboxRequest) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {"wait_seconds": 120}
+        # BoxRouter's default "python:3.12-slim" is a Docker reference; the v2
+        # platform image with that content is registered as "python-3.12-slim".
+        if request.image == self._DEFAULT_IMAGE:
+            kwargs["image"] = "python-3.12-slim"
+        elif request.image:
+            kwargs["image"] = request.image
+        if request.env_vars:
+            kwargs["env"] = dict(request.env_vars)
+        res_cls = getattr(getattr(mod, "v2", None), "Resources", None)
+        if res_cls is not None:
+            # v2 CPU is in cores (1 core = 2 vCPUs); memory in GiB.
+            cores = max(0.5, request.vcpu / 2.0)
+            kwargs["resources"] = res_cls(cpu=cores, memory=max(1.0, float(request.ram_gb)))
+        kwargs["lifecycle_policy"] = {
+            "timeout_seconds": max(60, int(request.timeout_sec)),
+            "on_timeout": "delete",
+        }
+        if wants_deny_all(request):
+            kwargs["network_policy"] = {"block_all": True}
+        return kwargs
 
     def _create_params(self, mod: Any, request: SandboxRequest) -> Optional[Any]:
         common: Dict[str, Any] = {"auto_stop_interval": max(1, math.ceil(request.timeout_sec / 60))}
@@ -429,37 +524,78 @@ class DaytonaAdapter(BaseCloudAdapter):
         if self._require_key_or_sim():
             return f"sim_daytona_{self._sim_spawn(request)}"
 
+        if wants_allowlist(request):
+            reject_allowlist(self.spec.id)
+        deny = wants_deny_all(request)
         daytona_mod = self._sdk_module()
         if daytona_mod is not None:
             try:
                 client = self._sdk_client(daytona_mod)
-                params = self._create_params(daytona_mod, request)
-                sbx = client.create(params) if params is not None else client.create()
+                if self._is_v2(daytona_mod):
+                    kw = self._create_kwargs_v2(daytona_mod, request)
+                    sbx = client.create(kw.pop("image", None), **kw)
+                else:
+                    if deny:
+                        raise AdapterError(
+                            "Deny-all egress needs Daytona SDK 2.x (`pip install 'boxrouter-oss[daytona]'`). "
+                            "The legacy daytona-sdk 0.x client cannot confirm a v2 network policy."
+                        )
+                    params = self._create_params(daytona_mod, request)
+                    sbx = client.create(params) if params is not None else client.create()
                 native_id = getattr(sbx, "id", f"daytona_sdk_{uuid.uuid4().hex[:8]}")
                 with self._lock:
                     self._sdk_handles[native_id] = (client, sbx)
+                if deny:
+                    confirm_or_destroy(self, native_id, self._daytona_deny_confirmed(native_id, sbx), "network policy was not block_all")
                 self._upload_initial_files(native_id, request)
                 return native_id
+            except AdapterError:
+                raise
             except Exception as exc:
                 raise AdapterError(f"Daytona SDK spawn failed: {exc}") from exc
 
+        # REST fallback speaks Daytona API v2 (https://api.daytona.com/sandboxes).
+        body: Dict[str, Any] = {
+            "image": "python-3.12-slim" if request.image == self._DEFAULT_IMAGE else request.image,
+            "env": request.env_vars or {},
+        }
+        if deny:
+            body["network_policy"] = {"block_all": True}
         try:
-            r = httpx.post(
-                f"{self.endpoint}/sandbox",
-                headers=self._headers(),
-                json={
-                    "image": request.image,
-                    "cpu": request.vcpu,
-                    "memory": int(request.ram_gb),
-                    "env": request.env_vars,
-                    "autoStopInterval": max(1, request.timeout_sec // 60),
-                },
-                timeout=30.0,
-            )
+            r = httpx.post(f"{self.endpoint}/sandboxes", headers=self._headers(), json=body, timeout=120.0)
             r.raise_for_status()
-            return r.json()["id"]
+            data = r.json()
+            native_id = data.get("id")
+            if not native_id:
+                raise AdapterError("Daytona REST spawn returned no sandbox id")
+            with self._lock:
+                self._sdk_handles[native_id] = ("rest", data)
+        except AdapterError:
+            raise
         except httpx.HTTPError as exc:
             raise AdapterError(f"Daytona REST spawn failed: {exc}") from exc
+        if deny:
+            confirm_or_destroy(self, native_id, self._daytona_deny_confirmed(native_id, None), "network policy was not block_all")
+        self._upload_initial_files(native_id, request)
+        return native_id
+
+    def _daytona_deny_confirmed(self, sandbox_id: str, sbx: Any) -> bool:
+        policy = getattr(sbx, "network_policy", None) if sbx is not None else None
+        if isinstance(policy, dict) and policy_is_deny_all(policy):
+            return True
+        try:
+            r = httpx.get(
+                f"{self.endpoint}/sandboxes/{sandbox_id}/network-policy",
+                headers=self._headers(),
+                timeout=20.0,
+            )
+            r.raise_for_status()
+            data = r.json()
+        except httpx.HTTPError:
+            return False
+        applied = data.get("applied") if isinstance(data, dict) else None
+        desired = data.get("desired") if isinstance(data, dict) else None
+        return policy_is_deny_all(applied) or policy_is_deny_all(desired) or policy_is_deny_all(data)
 
     def exec(
         self,
@@ -480,15 +616,23 @@ class DaytonaAdapter(BaseCloudAdapter):
             t0 = time.perf_counter()
             try:
                 kwargs: Dict[str, Any] = {"timeout": timeout_sec}
+                v2_exec = not callable(getattr(getattr(sbx, "process", None), "exec", None)) and callable(getattr(sbx, "exec", None))
+                run = sbx.exec if v2_exec else sbx.process.exec
                 if env_vars:
-                    if not _accepts(sbx.process.exec, "env"):
+                    if not _accepts(run, "env"):
                         raise AdapterError("Installed Daytona SDK cannot pass environment variables to exec")
                     kwargs["env"] = dict(env_vars)
-                res = sbx.process.exec(command, **kwargs)
+                res = run(command, **kwargs)
+                if v2_exec:
+                    stdout = str(getattr(res, "stdout", "") or "")
+                    stderr = str(getattr(res, "stderr", "") or "")
+                else:
+                    stdout = str(getattr(res, "result", ""))
+                    stderr = str(getattr(res, "stderr", ""))
                 return ExecResult(
                     exit_code=int(getattr(res, "exit_code", 0)),
-                    stdout=str(getattr(res, "result", "")),
-                    stderr=str(getattr(res, "stderr", "")),
+                    stdout=stdout,
+                    stderr=stderr,
                     duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                     command=command,
                 )
@@ -529,7 +673,10 @@ class DaytonaAdapter(BaseCloudAdapter):
         pair = self._handle(provider_sandbox_id)
         if pair is not None:
             _, sbx = pair
-            # Daytona's signature is upload_file(src, dst).
+            if callable(getattr(sbx.fs, "write_bytes", None)) and not callable(getattr(getattr(sbx, "process", None), "exec", None)):
+                sbx.fs.write_bytes(remote_path, bytes(content))
+                return
+            # Daytona 0.x signature is upload_file(src, dst).
             sbx.fs.upload_file(bytes(content), remote_path)
             return
         r = httpx.post(
@@ -547,6 +694,8 @@ class DaytonaAdapter(BaseCloudAdapter):
         pair = self._handle(provider_sandbox_id)
         if pair is not None:
             _, sbx = pair
+            if callable(getattr(sbx.fs, "read_bytes", None)) and not callable(getattr(getattr(sbx, "process", None), "exec", None)):
+                return bytes(sbx.fs.read_bytes(remote_path))
             return bytes(sbx.fs.download_file(remote_path))
         r = httpx.get(
             f"{self.endpoint}/sandbox/{provider_sandbox_id}/files/download",
@@ -563,7 +712,10 @@ class DaytonaAdapter(BaseCloudAdapter):
         pair = self._handle(provider_sandbox_id)
         if pair is not None:
             client, sbx = pair
-            client.stop(sbx)
+            if callable(getattr(sbx, "pause", None)) and not callable(getattr(getattr(sbx, "process", None), "exec", None)):
+                sbx.pause()
+            else:
+                client.stop(sbx)
             return
         httpx.post(f"{self.endpoint}/sandbox/{provider_sandbox_id}/stop", headers=self._headers(), timeout=20.0).raise_for_status()
 
@@ -573,7 +725,10 @@ class DaytonaAdapter(BaseCloudAdapter):
         pair = self._handle(provider_sandbox_id)
         if pair is not None:
             client, sbx = pair
-            client.start(sbx)
+            if callable(getattr(sbx, "resume", None)) and not callable(getattr(getattr(sbx, "process", None), "exec", None)):
+                sbx.resume()
+            else:
+                client.start(sbx)
             return
         httpx.post(f"{self.endpoint}/sandbox/{provider_sandbox_id}/start", headers=self._headers(), timeout=20.0).raise_for_status()
 
@@ -595,16 +750,22 @@ class DaytonaAdapter(BaseCloudAdapter):
         if pair is not None:
             client, sbx = pair
             try:
-                # Current SDKs call it delete(); very old ones called it remove().
-                destroy = getattr(client, "delete", None) or getattr(client, "remove")
-                destroy(sbx)
-            except Exception:
-                pass
+                if client == "rest":
+                    r = httpx.delete(f"{self.endpoint}/sandboxes/{provider_sandbox_id}", headers=self._headers(), timeout=20.0)
+                    r.raise_for_status()
+                else:
+                    # Current SDKs call it delete(); very old ones called it remove().
+                    destroy = getattr(client, "delete", None) or getattr(client, "remove")
+                    destroy(sbx)
+            except Exception as exc:
+                raise AdapterError(f"Daytona terminate failed for '{provider_sandbox_id}': {exc}") from exc
             return
         try:
-            httpx.delete(f"{self.endpoint}/sandbox/{provider_sandbox_id}", headers=self._headers(), timeout=15.0)
-        except httpx.HTTPError:
-            pass
+            path = "/sandboxes/" if "api.daytona.com" in self.endpoint else "/sandbox/"
+            r = httpx.delete(f"{self.endpoint}{path}{provider_sandbox_id}", headers=self._headers(), timeout=15.0)
+            r.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise AdapterError(f"Daytona terminate failed for '{provider_sandbox_id}': {exc}") from exc
 
 
 class ModalAdapter(BaseCloudAdapter):
@@ -705,7 +866,15 @@ class ModalAdapter(BaseCloudAdapter):
                 gpu = self._gpu(request.gpu)
                 app = modal_mod.App.lookup("boxrouter-pool", create_if_missing=True, **client_kw)
                 img = modal_mod.Image.from_registry(request.image)
-                sbx = create(
+                if wants_allowlist(request):
+                    reject_allowlist(self.spec.id)
+                deny = wants_deny_all(request)
+                if deny and not _accepts(create, "block_network"):
+                    raise AdapterError(
+                        "Installed Modal SDK cannot set block_network, so deny-all egress cannot be enforced. "
+                        "Upgrade modal (`pip install 'boxrouter-oss[modal]'`)."
+                    )
+                create_kw = dict(
                     app=app,
                     image=img,
                     # Modal counts physical cores; one core is 2 vCPU, which is
@@ -717,9 +886,18 @@ class ModalAdapter(BaseCloudAdapter):
                     **client_kw,
                     **extra,
                 )
+                if deny:
+                    create_kw["block_network"] = True
+                sbx = create(**create_kw)
                 native_id = getattr(sbx, "object_id", f"modal_sdk_{uuid.uuid4().hex[:8]}")
                 with self._lock:
                     self._sdk_handles[native_id] = sbx
+                if deny:
+                    # Modal documents block_network as irrevocable for the sandbox lifetime.
+                    # Confirm when the sandbox object exposes the flag; otherwise a successful
+                    # create that accepted block_network=True is the confirmation the API allows.
+                    flag = getattr(sbx, "block_network", True)
+                    confirm_or_destroy(self, native_id, flag is not False, f"block_network read back as {flag!r}")
                 self._upload_initial_files(native_id, request)
                 return native_id
             except Exception as exc:

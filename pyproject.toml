@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "boxrouter"
+name = "boxrouter-oss"
 version = "1.0.0"
 description = "Provider-neutral Agent Sandbox Control Plane (v0.8: Security & Runtime Governance — Secret Vault, Egress/SSRF Policy, unified Policy Engine & immutable audit trail)."
 readme = "README.md"
@@ -21,10 +21,13 @@ dependencies = [
 
 [project.optional-dependencies]
 e2b = ["e2b>=2.0.0"]
-daytona = ["daytona-sdk>=0.200.0"]
+daytona = ["daytona>=2,<3"]
 modal = ["modal>=1.0.0"]
+beam = ["beam-client"]
+koyeb = ["koyeb"]
+aws = ["boto3>=1.34"]
 postgres = ["psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
-all = ["e2b>=2.0.0", "daytona-sdk>=0.200.0", "modal>=1.0.0", "psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
+all = ["e2b>=2.0.0", "daytona>=2,<3", "modal>=1.0.0", "beam-client", "koyeb", "boto3>=1.34", "psycopg[binary]>=3.1", "psycopg_pool>=3.2"]
 
 [project.scripts]
 boxrouter = "boxrouter.cli:main"

@@ -42,6 +42,8 @@ class _Base(unittest.TestCase):
         self.addCleanup(env.stop)
         self.router = BoxRouter(allow_simulated_cloud=False, enable_ttl_reaper=False)
         self.router.registry.apply_overrides({"docker_local": {"enabled": False}})
+        from tests.test_review_bb23abe_fixes import disable_catalog_egress_claims
+        disable_catalog_egress_claims(self.router)
         self.addCleanup(self.router.close)
         self.mcp = BoxRouterMCPServer(self.router, require_auth=False)
 
